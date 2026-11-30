@@ -130,6 +130,7 @@ class AssessmentAttempt(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     question_ids: Mapped[list[int]] = mapped_column(JSON, nullable=False)
+    question_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # {"<question_id>": ["B", "A", "D", "C"]} - the order options were shown in
     option_orders: Mapped[dict[str, list[str]]] = mapped_column(JSON, nullable=False, default=dict)
     answers: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False, default=dict)

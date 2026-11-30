@@ -1,5 +1,5 @@
 import { Outlet, ScrollRestoration } from 'react-router-dom';
-import { Header } from '@/components/Header';
+import { Header, StudentBottomNav } from '@/components/Header';
 import { Footer } from '@/components/Footer';
 
 export function PublicLayout() {
@@ -10,6 +10,7 @@ export function PublicLayout() {
         <Outlet />
       </main>
       <Footer />
+      <StudentBottomNav />
       <ScrollRestoration />
     </div>
   );

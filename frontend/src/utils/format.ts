@@ -16,6 +16,18 @@ export function formatNaira(amount: number): string {
   return '\u20A6' + amount.toLocaleString('en-NG');
 }
 
+export function resourceTypeLabel(name: string): string {
+  const normalized = name.toLowerCase();
+  if (normalized === 'test past question (c.a.)') return 'Past Test';
+  if (normalized === 'exam past question') return 'Past Exam';
+  if (normalized === 'lecture handout / notes') return 'Handout';
+  return name;
+}
+
+export function formatPrice(amountMinor: number, currency: string): string {
+  return new Intl.NumberFormat('en-NG', { style: 'currency', currency }).format(amountMinor / 100);
+}
+
 export function formatDate(iso: string): string {
   try {
     return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });

@@ -37,7 +37,9 @@ export interface Resource {
   title: string;
   type: ResourceType;
   level: Level;
-  semester: Semester;
+  semester?: Semester;
+  session?: string;
+  sourceNote?: string;
   authorTag?: string; // e.g. "Compiled by a SAZU contributor" — never claims official authorship
   description: string;
   previewAvailable: boolean;

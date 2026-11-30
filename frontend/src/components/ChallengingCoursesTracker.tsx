@@ -2,21 +2,15 @@ import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
-import { Badge } from '@/components/ui/Badge';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import {
   Target,
-  Sparkles,
   BookOpen,
   Plus,
   Trash2,
-  CheckCircle2,
-  AlertTriangle,
   ArrowRight,
-  TrendingUp,
   BrainCircuit,
-  FileText,
 } from 'lucide-react';
 
 export interface ChallengingCourse {
@@ -28,27 +22,6 @@ export interface ChallengingCourse {
   targetGoal: string;
   status: 'active' | 'improving' | 'mastered';
 }
-
-const DEFAULT_COURSES: ChallengingCourse[] = [
-  {
-    id: '1',
-    code: 'MTH 201',
-    title: 'Mathematical Methods I',
-    department: 'Mathematical & Computing Sciences',
-    challengeArea: 'Differential equations & matrix proofs',
-    targetGoal: 'Grade A / Clear Carryover',
-    status: 'active',
-  },
-  {
-    id: '2',
-    code: 'CSC 3301',
-    title: 'Operating Systems & System Programming',
-    department: 'Computer Science',
-    challengeArea: 'Process scheduling & memory concurrency algorithms',
-    targetGoal: 'Pass with Distinction',
-    status: 'improving',
-  },
-];
 
 const POPULAR_CHALLENGING_COURSES = [
   { code: 'MTH 201', title: 'Mathematical Methods I', department: 'Faculty of Science' },
@@ -67,9 +40,10 @@ export function ChallengingCoursesTracker() {
   const [courses, setCourses] = useState<ChallengingCourse[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      return saved ? JSON.parse(saved) : DEFAULT_COURSES;
+      const items: unknown = saved ? JSON.parse(saved) : [];
+      return Array.isArray(items) ? items.filter((item) => item && item.id !== '1' && item.id !== '2') : [];
     } catch {
-      return DEFAULT_COURSES;
+      return [];
     }
   });
 
@@ -147,13 +121,10 @@ export function ChallengingCoursesTracker() {
             </span>
             <div>
               <h3 className="font-display text-lg font-bold text-ink-950 flex items-center gap-2">
-                <span>Challenging Courses &amp; GPA Focus Tracker</span>
-                <span className="text-[11px] font-bold text-teal-800 bg-teal-100/70 px-2 py-0.5 rounded-full border border-teal-300/40">
-                  Adaptive Recommendations
-                </span>
+                Course notes and goals
               </h3>
               <p className="text-xs text-ink-600 mt-0.5">
-                Register courses you find difficult or carryover prerequisites to receive tailored past questions and study material alerts.
+                Record courses and topics you want to revisit. These notes are saved on this device.
               </p>
             </div>
           </div>
@@ -255,14 +226,12 @@ export function ChallengingCoursesTracker() {
           <BookOpen className="h-8 w-8 text-ink-300 mx-auto mb-2" />
           <p className="text-sm font-bold text-ink-900">No challenging courses tracked yet</p>
           <p className="text-xs text-ink-500 mt-1 max-w-md mx-auto">
-            Click "+ Track Course" to add courses like MTH 201 or carryover subjects to get verified recommendations.
+            Add a course to keep a note of what you want to revise.
           </p>
         </div>
       ) : (
         <div className="space-y-4">
           {courses.map((course) => {
-            const isMth201 = course.code.replace(/\s+/g, '') === 'MTH201';
-
             return (
               <div
                 key={course.id}
@@ -317,30 +286,12 @@ export function ChallengingCoursesTracker() {
                   </div>
                 </div>
 
-                {/* Smart Recommendation Banner */}
-                <div className="p-3 rounded-xl bg-teal-50/70 border border-teal-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-2 text-teal-900">
-                    <Sparkles className="h-4 w-4 text-teal-700 shrink-0" />
-                    <span>
-                      {isMth201 ? (
-                        <>
-                          <strong>Recommended Pass-Booster:</strong> Verified MTH 201 Section A &amp; B Past Exams + Marking Guides
-                        </>
-                      ) : (
-                        <>
-                          <strong>Recommended Materials:</strong> Certified continuous assessment test solutions and lecture slides
-                        </>
-                      )}
-                    </span>
-                  </div>
-
                   <Link
                     to={`/materials?q=${encodeURIComponent(course.code)}`}
                     className="inline-flex items-center gap-1 font-bold text-teal-800 hover:text-teal-950 shrink-0"
                   >
-                    Open Solutions &amp; Handouts <ArrowRight className="h-3.5 w-3.5" />
+                    Find course materials <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
-                </div>
               </div>
             );
           })}

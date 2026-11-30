@@ -63,9 +63,10 @@ def _http_validation(exc: PolicyError) -> HTTPException:
 @router.get("/assessments", response_model=list[ConfigPublicResponse])
 def list_assessments(
     user: Annotated[User | None, Depends(get_optional_user)],
+    resource_id: Annotated[int | None, Query(gt=0)] = None,
     db: Session = Depends(get_db),
 ) -> list[ConfigPublicResponse]:
-    return service.list_public_configs(db, user, is_admin=_is_admin(db, user))
+    return service.list_public_configs(db, user, is_admin=_is_admin(db, user), resource_id=resource_id)
 
 
 @router.get("/assessments/attempts", response_model=list[AttemptSummary])
@@ -80,6 +81,7 @@ def my_attempts(
             title=title,
             status=attempt.status,
             started_at=attempt.started_at,
+            expires_at=attempt.expires_at,
             score_percent=attempt.score_percent,
             passed=attempt.passed,
         )

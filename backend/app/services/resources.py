@@ -7,10 +7,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.api.dependencies import get_user_capabilities
 from app.core.private_storage import (
     delete_private_storage_key,
     resolve_private_storage_key,
@@ -56,6 +57,12 @@ def _validate_references(db: Session, values: dict[str, Any]) -> None:
         if reference_id is not None and db.get(model, reference_id) is None:
             raise PolicyError(f"The selected {field_name.removesuffix('_id').replace('_', ' ')} does not exist.")
 
+    semester_id = values.get("semester_id")
+    session_id = values.get("academic_session_id")
+    if semester_id is not None and session_id is not None:
+        if db.get(Semester, semester_id).academic_session_id != session_id:
+            raise PolicyError("The semester must belong to the original academic session.")
+
     available_from = values.get("available_from")
     available_until = values.get("available_until")
     if available_from is not None and available_until is not None:
@@ -84,6 +91,7 @@ def create_resource(
     *,
     title: str,
     description: str | None,
+    source_note: str | None = None,
     category_id: int | None,
     course_id: int | None,
     course_offering_id: int | None = None,
@@ -114,6 +122,10 @@ def create_resource(
                 academic_level_id = offering.academic_level_id
             if semester_id is None:
                 semester_id = offering.semester_id
+
+    if academic_session_id is None and semester_id is not None:
+        semester = db.get(Semester, semester_id)
+        academic_session_id = semester.academic_session_id if semester is not None else None
 
     values = {
         "category_id": category_id,
@@ -155,6 +167,7 @@ def create_resource(
     resource = Resource(
         title=title.strip(),
         description=description,
+        source_note=(source_note or "").strip() or None,
         file_name=primary_stored.original_filename,
         storage_path=primary_stored.storage_key,
         storage_provider=primary_stored.storage_provider,
@@ -314,7 +327,11 @@ def get_resource_file(db: Session, resource_id: int, file_id: int) -> ResourceFi
 def update_resource(
     db: Session, admin: User, resource: Resource, changes: dict[str, Any]
 ) -> Resource:
-    _validate_references(db, changes)
+    metadata = changes.copy()
+    if {"semester_id", "academic_session_id"} & changes.keys():
+        metadata["semester_id"] = changes.get("semester_id", resource.semester_id)
+        metadata["academic_session_id"] = changes.get("academic_session_id", resource.academic_session_id)
+    _validate_references(db, metadata)
     combined_values = {
         "available_from": changes.get("available_from", resource.available_from),
         "available_until": changes.get("available_until", resource.available_until),
@@ -323,11 +340,21 @@ def update_resource(
         if _utc(combined_values["available_until"]) <= _utc(combined_values["available_from"]):
             raise PolicyError("available_until must be later than available_from.")
 
+    previous_offering = resource.course_offering_id
     for field_name, value in changes.items():
         if field_name == "title":
             value = value.strip()
+        if field_name == "source_note":
+            value = (value or "").strip() or None
         setattr(resource, field_name, value)
 
+    if "course_offering_id" in changes and previous_offering and previous_offering != resource.course_offering_id:
+        previous_link = db.scalar(select(ResourceCourseOffering).where(
+            ResourceCourseOffering.resource_id == resource.id,
+            ResourceCourseOffering.course_offering_id == previous_offering,
+        ))
+        if previous_link is not None:
+            db.delete(previous_link)
     if changes.get("course_offering_id"):
         off_id = changes["course_offering_id"]
         exists_assoc = db.scalar(
@@ -474,6 +501,114 @@ def is_verified_student(db: Session, user: User) -> bool:
     )
 
 
+def can_preview_resources(db: Session, user: User) -> bool:
+    return bool({"preview_resources", "manage_resources"} & get_user_capabilities(user, db))
+
+
+def student_level_id(db: Session, user: User) -> int | None:
+    return db.scalar(
+        select(StudentAcademicProfile.verified_level_id).where(StudentAcademicProfile.user_id == user.id)
+    )
+
+
+def _matches_level(
+    db: Session, expected: int | None, resource: Resource | None, course_id: int | None, semester_id: int | None
+) -> bool:
+    if expected is None:
+        return False
+    if resource is not None and resource.academic_level_id is not None:
+        return resource.academic_level_id == expected
+    if course_id is None:
+        return False
+    query = select(CourseOffering.id).where(
+        CourseOffering.course_id == course_id, CourseOffering.academic_level_id == expected
+    )
+    if semester_id is not None:
+        query = query.where(CourseOffering.semester_id == semester_id)
+    return db.scalar(query.limit(1)) is not None
+
+
+def package_covers_target(
+    db: Session,
+    package: AccessPackage,
+    *,
+    level_id: int | None,
+    resource: Resource | None = None,
+    course_id: int | None = None,
+    semester_id: int | None = None,
+    selecting_resource: bool = False,
+) -> bool:
+    """Apply the same pass scope to offers, checkout, and active grants."""
+    kind = package.package_type
+    if resource is not None:
+        course_id = resource.course_id
+        semester_id = resource.semester_id
+
+    if kind in ("resource", "resource_package"):
+        if resource is None:
+            return False
+        if package.resource_id is not None:
+            return resource.id == package.resource_id
+        if selecting_resource and kind == "resource_package" and package.academic_level_id is not None:
+            return _matches_level(db, package.academic_level_id, resource, course_id, semester_id)
+        return db.scalar(
+            select(PackageResource.id).where(
+                PackageResource.package_id == package.id, PackageResource.resource_id == resource.id
+            ).limit(1)
+        ) is not None
+
+    if kind == "course":
+        if course_id is None:
+            return False
+        if package.course_id is not None:
+            return course_id == package.course_id
+        return db.scalar(
+            select(PackageCourse.id).where(
+                PackageCourse.package_id == package.id, PackageCourse.course_id == course_id
+            ).limit(1)
+        ) is not None
+
+    if kind == "level":
+        return _matches_level(db, package.academic_level_id, resource, course_id, semester_id) and (
+            package.semester_id is None or package.semester_id == semester_id
+        )
+
+    if resource is not None and resource.access_policy == "entitlement_only":
+        return False
+
+    source_semester = db.get(Semester, semester_id) if semester_id is not None else None
+    expected_level = package.academic_level_id or level_id
+    matches_level = _matches_level(db, expected_level, resource, course_id, semester_id)
+
+    if kind in ("subscription", "semester"):
+        if source_semester is None or package.semester_id is None or expected_level is None:
+            return False
+        if source_semester.id == package.semester_id:
+            # Older material can lack course and level metadata for its exact term.
+            return matches_level or (
+                package.academic_level_id is None
+                and resource is not None
+                and resource.academic_level_id is None
+                and course_id is None
+            )
+        covered_semester = db.get(Semester, package.semester_id)
+        return bool(
+            matches_level and covered_semester
+            and covered_semester.number == source_semester.number
+            and source_semester.starts_on < covered_semester.starts_on
+        )
+
+    if kind == "session" and package.academic_session_id is not None and matches_level:
+        source_session_id = resource.academic_session_id if resource is not None else None
+        if source_session_id is None and source_semester is not None:
+            source_session_id = source_semester.academic_session_id
+        source_session = db.get(AcademicSession, source_session_id) if source_session_id is not None else None
+        covered_session = db.get(AcademicSession, package.academic_session_id)
+        return bool(covered_session and (source_session is None or source_session.starts_on <= covered_session.starts_on))
+
+    return False
+
+
 def find_paid_entitlement(
     db: Session,
     user: User,
@@ -482,204 +617,95 @@ def find_paid_entitlement(
     course_id: int | None,
     semester_id: int | None,
 ) -> tuple[int, datetime | None] | None:
-    """Find an active, paid entitlement covering a resource or a course/semester.
-
-    Pass ``resource_id=None`` to check course-level access only (used by practice tests).
-    Returns ``(entitlement_id, expires_at)`` or None.
-    """
+    """Return the longest valid paid grant covering this resource or course."""
     now = datetime.now(timezone.utc)
-
-    # 1. Superuser / Admin check
-    is_admin = bool(user.is_superuser or (user.role_id is not None and user.role_id in (2, 9)))
-    if is_admin:
-        return 0, None
-
-    # Fetch user's verified level
-    student_profile = db.scalar(
-        select(StudentAcademicProfile).where(StudentAcademicProfile.user_id == user.id)
-    )
-    user_level_id = student_profile.verified_level_id if student_profile else None
-
-    conditions = []
-    if resource_id is not None:
-        conditions.append(Entitlement.resource_id == resource_id)
-        conditions.append(
-            exists().where(
-                PackageResource.package_id == Entitlement.package_id,
-                PackageResource.resource_id == resource_id,
-            )
-        )
-        res_obj = db.get(Resource, resource_id)
-        if res_obj:
-            # 1. Direct package resource reference
-            conditions.append(
-                exists().where(
-                    AccessPackage.id == Entitlement.package_id,
-                    AccessPackage.resource_id == res_obj.id,
-                )
-            )
-
-            # 2. General single-material micro-pass (Tier 5 & Tier 6)
-            conditions.append(
-                exists().where(
-                    AccessPackage.id == Entitlement.package_id,
-                    AccessPackage.package_type.in_(["resource", "resource_package"]),
-                    or_(
-                        AccessPackage.academic_level_id.is_(None),
-                        AccessPackage.academic_level_id == res_obj.academic_level_id,
-                    ),
-                )
-            )
-
-            # 3. Level Pass (Tier 3 & Tier 4): Matches level regardless of which semester
-            if res_obj.academic_level_id:
-                conditions.append(
-                    exists().where(
-                        AccessPackage.id == Entitlement.package_id,
-                        AccessPackage.package_type == "level",
-                        AccessPackage.academic_level_id == res_obj.academic_level_id,
-                        or_(
-                            AccessPackage.semester_id.is_(None),
-                            AccessPackage.semester_id == res_obj.semester_id,
-                        ),
-                    )
-                )
-
-            # 4. Cross-Level Pass: covers any level for students with carryovers or studying ahead
-            conditions.append(
-                exists().where(
-                    AccessPackage.id == Entitlement.package_id,
-                    AccessPackage.package_type.in_(["cross_level", "all_access"]),
-                )
-            )
-
-            # 5. Full Session Pass: If student has a session pass, it covers all materials of that level
-            # regardless of whether the past question was set in a previous session or current session!
-            if user_level_id is None or user_level_id == res_obj.academic_level_id:
-                conditions.append(
-                    exists().where(
-                        AccessPackage.id == Entitlement.package_id,
-                        AccessPackage.package_type == "session",
-                    )
-                )
-            else:
-                conditions.append(
-                    exists().where(
-                        AccessPackage.id == Entitlement.package_id,
-                        AccessPackage.package_type == "session",
-                        AccessPackage.academic_level_id == res_obj.academic_level_id,
-                    )
-                )
-
-            # 6. Active Subscription check for student's enrolled level
-            if user_level_id and (res_obj.academic_level_id is None or res_obj.academic_level_id == user_level_id):
-                # An active session pass subscription covers all resources for the enrolled level
-                conditions.append(
-                    exists().where(
-                        Entitlement.subscription_id == Subscription.id,
-                        Entitlement.user_id == user.id,
-                        Entitlement.status == "active",
-                        or_(Entitlement.expires_at.is_(None), Entitlement.expires_at > now),
-                        Subscription.user_id == user.id,
-                        Subscription.status == "active",
-                        Subscription.is_active.is_(True),
-                        Subscription.starts_at <= now,
-                        Subscription.ends_at > now,
-                        Payment.subscription_id == Subscription.id,
-                        Payment.status == "succeeded",
-                    )
-                )
-
-    if course_id is not None:
-        conditions.append(Entitlement.course_id == course_id)
-        conditions.append(
-            exists().where(
-                PackageCourse.package_id == Entitlement.package_id,
-                PackageCourse.course_id == course_id,
-            )
-        )
-        conditions.append(
-            exists().where(
-                AccessPackage.id == Entitlement.package_id,
-                AccessPackage.package_type == "level",
-                CourseOffering.course_id == course_id,
-                CourseOffering.academic_level_id == AccessPackage.academic_level_id,
-            )
-        )
-    if semester_id is not None:
-        conditions.append(
-            exists().where(
-                Entitlement.subscription_id == Subscription.id,
-                Entitlement.user_id == user.id,
-                Entitlement.status == "active",
-                Entitlement.expires_at > now,
-                Subscription.user_id == user.id,
-                Subscription.status == "active",
-                Subscription.is_active.is_(True),
-                Subscription.starts_at <= now,
-                Subscription.ends_at > now,
-                Payment.subscription_id == Subscription.id,
-                Payment.status == "succeeded",
-            )
-        )
-    if not conditions:
+    resource = db.get(Resource, resource_id) if resource_id is not None else None
+    if resource_id is not None and resource is None:
         return None
+    if resource is not None:
+        course_id = resource.course_id
+        semester_id = resource.semester_id
 
-    row = db.execute(
-        select(Entitlement.id, Entitlement.expires_at)
+    level_id = student_level_id(db, user)
+    grants = db.execute(
+        select(Entitlement, AccessPackage, Subscription)
         .join(Payment, Payment.id == Entitlement.payment_id)
+        .outerjoin(AccessPackage, AccessPackage.id == Entitlement.package_id)
+        .outerjoin(Subscription, Subscription.id == Entitlement.subscription_id)
         .where(
             Entitlement.user_id == user.id,
             Entitlement.status == "active",
-            Payment.status == "succeeded",
+            Entitlement.granted_at <= now,
             or_(Entitlement.expires_at.is_(None), Entitlement.expires_at > now),
-            or_(*conditions),
+            Payment.user_id == user.id,
+            Payment.status == "succeeded",
         )
-        .order_by(Entitlement.expires_at.desc().nulls_first())
-        .limit(1)
-    ).first()
-    if row is None:
-        return None
-    return row[0], row[1]
-
-
-def resource_access(db: Session, user: User, resource: Resource) -> AccessDecision:
-    """Decide whether a student may read this resource, and until when."""
-    # Superusers and administrators always have unrestricted access
-    role_name = getattr(user.role, "name", "") if getattr(user, "role", None) else ""
-    is_admin = bool(
-        user.is_superuser
-        or (user.role_id is not None and user.role_id in (1, 2, 9))
-        or role_name in ("super_admin", "admin", "system_admin", "academic_admin")
     )
-    if is_admin:
-        return AccessDecision(True, None)
+    best = None
+    for grant, package, subscription in grants:
+        expiry = _utc(grant.expires_at) if grant.expires_at is not None else None
+        if grant.subscription_id is not None:
+            if (
+                subscription is None
+                or subscription.user_id != user.id
+                or subscription.status != "active"
+                or not subscription.is_active
+                or not (_utc(subscription.starts_at) <= now < _utc(subscription.ends_at))
+                or (resource is not None and resource.access_policy == "entitlement_only")
+            ):
+                continue
+            end = _utc(subscription.ends_at)
+            expiry = min(expiry, end) if expiry is not None else end
+        elif package is not None and package.package_type == "session":
+            session = db.get(AcademicSession, package.academic_session_id) if package.academic_session_id else None
+            if session is None or not (session.starts_on <= now.date() <= session.ends_on):
+                continue
+        elif (
+            package is not None and package.package_type in ("subscription", "semester")
+            and grant.resource_id is None and grant.course_id is None
+        ):
+            continue
 
+        if grant.resource_id is not None:
+            covered = resource_id == grant.resource_id
+        elif grant.course_id is not None:
+            covered = course_id == grant.course_id
+        else:
+            covered = package is not None and package_covers_target(
+                db, package, level_id=level_id, resource=resource, course_id=course_id, semester_id=semester_id
+            )
+        if covered:
+            if expiry is None:
+                return grant.id, None
+            if best is None or expiry > best[1]:
+                best = (grant.id, expiry)
+    return best
+
+
+def resource_access(db: Session, user: User | None, resource: Resource) -> AccessDecision:
+    """Decide whether the reader may open the resource and when access expires."""
+    if user is not None and can_preview_resources(db, user):
+        return AccessDecision(True)
+    if not resource_is_available(resource):
+        return AccessDecision(False, reason="unavailable")
+    if user is None:
+        return AccessDecision(False, reason="sign_in_required")
     if resource.requires_verification and not is_verified_student(db, user):
         return AccessDecision(False, reason="verification_required")
 
-    # External reference materials (e.g. GST103, STA105 or general references) are accessible for reference
-    course_code = (resource.course.code if resource.course else "").upper().replace(" ", "")
-    title_lower = (resource.title or "").lower()
-    is_external_reference = (
-        course_code in ("GST103", "STA105")
-        or "reference" in title_lower
-        or "handbook" in title_lower
-    )
-
-    if resource.access_policy == "public" or is_external_reference:
-        return AccessDecision(True, None)
+    available_until = _utc(resource.available_until) if resource.available_until is not None else None
+    if resource.access_policy == "public":
+        return AccessDecision(True, available_until)
 
     found = find_paid_entitlement(
-        db,
-        user,
-        resource_id=resource.id,
-        course_id=resource.course_id,
-        semester_id=resource.semester_id,
+        db, user, resource_id=resource.id, course_id=resource.course_id, semester_id=resource.semester_id
     )
     if found is None:
         return AccessDecision(False, reason="subscription_required")
-    return AccessDecision(True, found[1])
+    expires_at = found[1]
+    if available_until is not None:
+        expires_at = min(expires_at, available_until) if expires_at is not None else available_until
+    return AccessDecision(True, expires_at)
 
 
 def can_download_resource(db: Session, user: User, resource: Resource) -> bool:

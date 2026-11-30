@@ -55,8 +55,10 @@ class SubscriptionPackageCreate(BaseModel):
             raise ValueError("An academic level must be selected for level pass packages.")
         if self.package_type == "course" and not self.course_id:
             raise ValueError("A course must be selected for course pass packages.")
-        if self.package_type in ("resource", "resource_package") and not self.resource_id:
+        if self.package_type == "resource" and not self.resource_id:
             raise ValueError("A resource must be selected for single resource packages.")
+        if self.package_type == "resource_package" and not (self.resource_id or self.academic_level_id):
+            raise ValueError("A resource or academic level must be selected for this package.")
         return self
 
 
@@ -124,6 +126,8 @@ class SubscriptionPackageResponse(BaseModel):
     target_name: str | None = None
     semester_starts_on: date | None = None
     semester_ends_on: date | None = None
+    access_starts_at: datetime | None = None
+    access_expires_at: datetime | None = None
     available_from: datetime | None
     available_until: datetime | None
     is_active: bool
@@ -136,6 +140,8 @@ class PaymentInitializeRequest(BaseModel):
 
     package_id: int = Field(gt=0)
     callback_url: str | None = Field(default=None, max_length=1000)
+    resource_id: int | None = Field(default=None, gt=0)
+    expected_amount_minor: int | None = Field(default=None, ge=0)
 
 
 class PaymentInitializeResponse(BaseModel):
@@ -152,6 +158,7 @@ class PaymentResponse(BaseModel):
     user_id: int
     reference: str
     package_id: int | None
+    resource_id: int | None = None
     subscription_id: int | None
     status: PaymentStatus
     provider_status: str | None
@@ -167,6 +174,8 @@ class PaymentResponse(BaseModel):
 class PaymentVerificationResponse(BaseModel):
     payment: PaymentResponse
     subscription_status: SubscriptionStatus | None
+    access_granted: bool = False
+    access_starts_at: datetime | None = None
 
 
 class SubscriptionResponse(BaseModel):

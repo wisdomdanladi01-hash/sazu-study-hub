@@ -1,5 +1,5 @@
 import { Outlet, ScrollRestoration } from 'react-router-dom';
-import { Header } from '@/components/Header';
+import { Header, StudentBottomNav } from '@/components/Header';
 import { Footer } from '@/components/Footer';
 import { VerificationReminderModal } from '@/components/VerificationReminderModal';
 
@@ -11,6 +11,7 @@ export function AppLayout() {
         <Outlet />
       </main>
       <Footer />
+      <StudentBottomNav />
       <VerificationReminderModal />
       <ScrollRestoration />
     </div>

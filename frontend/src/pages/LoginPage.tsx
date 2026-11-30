@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/auth/AuthContext';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
@@ -8,13 +8,15 @@ import { Dialog } from '@/components/ui/Dialog';
 import { AuthShell } from '@/components/AuthShell';
 import { GoogleLoginButton } from '@/components/GoogleLoginButton';
 import { apiRequest } from '@/services/api';
-import { Eye, EyeOff, Mail, Lock, ArrowLeft, KeyRound, Sparkles, CheckCircle2, Send } from 'lucide-react';
+import { Eye, EyeOff, Mail, Lock, ArrowLeft, KeyRound, CheckCircle2, Send } from 'lucide-react';
 
 export function LoginPage() {
   const { signIn } = useAuth();
   const navigate = useNavigate();
+  const { state } = useLocation();
   const [params] = useSearchParams();
-  const redirect = params.get('redirect');
+  const target = params.get('redirect');
+  const redirect = target?.startsWith('/') && !target.startsWith('//') && !target.includes('\\') ? target : null;
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -50,7 +52,7 @@ export function LoginPage() {
     setLoading(false);
     if (result.ok) {
       if (redirect) {
-        navigate(decodeURIComponent(redirect), { replace: true });
+        navigate(redirect, { replace: true, state });
       } else if (result.profile?.isAdmin) {
         navigate('/admin', { replace: true });
       } else {
@@ -149,7 +151,7 @@ export function LoginPage() {
         {/* Action Toggle: Get Started Free vs Login */}
         <div className="grid grid-cols-2 gap-2 p-1 mb-6 rounded-2xl bg-ink-100/80 border border-ink-200">
           <Link
-            to={redirect ? `/register?redirect=${redirect}` : '/register'}
+            to={redirect ? `/register?redirect=${encodeURIComponent(redirect)}` : '/register'}
             className="flex items-center justify-center py-2 px-3 rounded-xl text-xs sm:text-sm font-bold text-ink-700 hover:text-teal-800 transition-colors"
           >
             Get Started Free
@@ -256,7 +258,7 @@ export function LoginPage() {
               Login
             </Button>
             <Link
-              to={redirect ? `/register?redirect=${redirect}` : '/register'}
+              to={redirect ? `/register?redirect=${encodeURIComponent(redirect)}` : '/register'}
               className="block"
             >
               <Button
@@ -276,7 +278,7 @@ export function LoginPage() {
           <p className="text-sm text-ink-700">
             Need an account?{' '}
             <Link
-              to={redirect ? `/register?redirect=${redirect}` : '/register'}
+              to={redirect ? `/register?redirect=${encodeURIComponent(redirect)}` : '/register'}
               className="font-bold text-teal-700 hover:text-teal-900 underline underline-offset-2 ml-1"
             >
               Get Started Free &rarr;

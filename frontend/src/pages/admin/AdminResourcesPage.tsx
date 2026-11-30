@@ -18,19 +18,17 @@ import {
   Trash2,
   RefreshCw,
   FileText,
-  Image as ImageIcon,
   ArrowUp,
   ArrowDown,
   X,
   CheckCircle2,
   Layers,
   GraduationCap,
-  Calendar,
   Lock,
   ExternalLink,
   Eye,
 } from 'lucide-react';
-import { formatDate } from '@/utils/format';
+import { formatDate, resourceTypeLabel } from '@/utils/format';
 
 export function AdminResourcesPage() {
   const [resources, setResources] = useState<AdminResourceItem[]>([]);
@@ -41,6 +39,7 @@ export function AdminResourcesPage() {
 
   // Modals
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [savedMaterial, setSavedMaterial] = useState<AdminResourceItem | null>(null);
   const [editModalItem, setEditModalItem] = useState<AdminResourceItem | null>(null);
   const [deleteModalItem, setDeleteModalItem] = useState<AdminResourceItem | null>(null);
   const [replacingFileId, setReplacingFileId] = useState<number | null>(null);
@@ -116,6 +115,12 @@ export function AdminResourcesPage() {
         }}
       />
 
+      {savedMaterial && (
+        <Alert tone="success" onClose={() => setSavedMaterial(null)}>
+          {savedMaterial.is_published ? 'Material published.' : 'Draft saved.'}{' '}
+          <Link to={`/materials/${savedMaterial.id}?staffPreview=1`} className="font-semibold underline">Preview the material</Link>
+        </Alert>
+      )}
       {/* Search */}
       <form onSubmit={handleSearchSubmit} className="flex gap-2">
         <Input
@@ -156,7 +161,8 @@ export function AdminResourcesPage() {
               </thead>
               <tbody className="divide-y divide-ink-100">
                 {resources.map((r) => {
-                  const isViewerReady = r.mime_type === 'application/pdf' || r.mime_type.startsWith('image/');
+                  const isViewerReady = r.mime_type === 'application/pdf' || r.mime_type.startsWith('image/')
+                    || r.mime_type === 'text/plain' || r.mime_type.includes('wordprocessingml.document');
                   return (
                     <tr key={r.id} className="hover:bg-ink-50/50">
                       <td className="px-4 py-3">
@@ -211,13 +217,13 @@ export function AdminResourcesPage() {
                         {formatDate(r.created_at)}
                       </td>
                       <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
-                        <Link to={`/materials/${r.id}/read`} target="_blank" rel="noreferrer">
+                        <Link to={`/materials/${r.id}?staffPreview=1`} target="_blank" rel="noreferrer">
                           <Button
                             size="sm"
                             variant="ghost"
                             className="text-teal-700 hover:text-teal-900"
                             leftIcon={<Eye className="h-3.5 w-3.5" />}
-                            title="Open in secure watermarked viewer (preview as student)"
+                            title="Review the material and its configured access"
                           >
                             Preview as student
                           </Button>
@@ -259,7 +265,8 @@ export function AdminResourcesPage() {
         <UploadResourceModal
           catalogue={catalogue}
           onClose={() => setUploadModalOpen(false)}
-          onSuccess={() => {
+          onSuccess={(item) => {
+            setSavedMaterial(item);
             setUploadModalOpen(false);
             loadData();
           }}
@@ -270,6 +277,7 @@ export function AdminResourcesPage() {
       {editModalItem && (
         <EditResourceModal
           item={editModalItem}
+          catalogue={catalogue}
           onClose={() => setEditModalItem(null)}
           onSuccess={() => {
             setEditModalItem(null);
@@ -352,7 +360,7 @@ function UploadResourceModal({
 }: {
   catalogue?: AcademicCatalogue | null;
   onClose: () => void;
-  onSuccess: () => void;
+  onSuccess: (item: AdminResourceItem) => void;
 }) {
   const uploadInputRef = useRef<HTMLInputElement>(null);
   // Section A: Academic Identification
@@ -363,12 +371,13 @@ function UploadResourceModal({
   const [levelId, setLevelId] = useState('');
   const [semesterId, setSemesterId] = useState('');
   const [courseOfferingId, setCourseOfferingId] = useState('');
+  const [courseId, setCourseId] = useState('');
 
   // Section B: Resource Information
   const [title, setTitle] = useState('');
   const [resourceTypeId, setResourceTypeId] = useState('');
   const [description, setDescription] = useState('');
-  const [examYear, setExamYear] = useState('');
+  const [sourceNote, setSourceNote] = useState('');
 
   // Section C: File Uploads (Multiple images or single PDF)
   const [files, setFiles] = useState<UploadFileItem[]>([]);
@@ -379,7 +388,7 @@ function UploadResourceModal({
   const [requiresVerification, setRequiresVerification] = useState(true);
   const [previewPolicy, setPreviewPolicy] = useState<'none' | 'public_sample' | 'authenticated_only'>('none');
   const [previewContent, setPreviewContent] = useState('');
-  const [isPublished, setIsPublished] = useState(true);
+  const [isPublished, setIsPublished] = useState(false);
 
   const [uploading, setUploading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -416,6 +425,7 @@ function UploadResourceModal({
     }> = [];
 
     for (const course of catalogue.courses) {
+      if (courseId && String(course.id) !== courseId) continue;
       if (programmeId && String(course.programme_id) !== programmeId) continue;
       if (departmentId && String(course.department_id) !== departmentId) continue;
 
@@ -438,7 +448,7 @@ function UploadResourceModal({
       }
     }
     return list;
-  }, [catalogue, programmeId, departmentId, sessionId, levelId, semesterId]);
+  }, [catalogue, programmeId, departmentId, sessionId, levelId, semesterId, courseId]);
 
   // Selected Offering details
   const selectedOffering = useMemo(() => {
@@ -447,14 +457,14 @@ function UploadResourceModal({
 
   // File handling
   const addFiles = (newFiles: FileList | File[]) => {
-    const validExtensions = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
+    const validExtensions = ['.pdf', '.jpg', '.jpeg', '.png', '.webp', '.docx', '.txt'];
     const added: UploadFileItem[] = [];
     let currentCount = files.length;
 
     Array.from(newFiles).forEach((f) => {
       const ext = '.' + f.name.split('.').pop()?.toLowerCase();
       if (!validExtensions.includes(ext)) {
-        setErr(`Unsupported file type: ${f.name}. Supported formats: PDF, JPG, PNG, WebP.`);
+        setErr(`Unable to preview ${f.name}. Use PDF, Word, text, or an image.`);
         return;
       }
       currentCount += 1;
@@ -493,12 +503,17 @@ function UploadResourceModal({
       setErr('Please select or drop at least one file or image to upload.');
       return;
     }
+    if (!courseId && !selectedOffering) {
+      setErr('Select the course this material belongs to.');
+      return;
+    }
     setUploading(true);
     setErr(null);
 
     const formData = new FormData();
     formData.append('title', title.trim());
     formData.append('description', description.trim() || '');
+    if (sourceNote.trim()) formData.append('source_note', sourceNote.trim());
     formData.append('is_published', isPublished ? 'true' : 'false');
     formData.append('access_policy', accessPolicy);
     formData.append('requires_verification', requiresVerification ? 'true' : 'false');
@@ -509,7 +524,7 @@ function UploadResourceModal({
 
     if (resourceTypeId) formData.append('resource_type_id', resourceTypeId);
     if (courseOfferingId) formData.append('course_offering_id', courseOfferingId);
-    if (selectedOffering) formData.append('course_id', String(selectedOffering.courseId));
+    formData.append('course_id', String(selectedOffering?.courseId ?? courseId));
     if (levelId) formData.append('academic_level_id', levelId);
     if (sessionId) formData.append('academic_session_id', sessionId);
     if (semesterId) formData.append('semester_id', semesterId);
@@ -520,8 +535,7 @@ function UploadResourceModal({
     });
 
     try {
-      await adminService.uploadResource(formData);
-      onSuccess();
+      onSuccess(await adminService.uploadResource(formData));
     } catch (cause) {
       setErr(cause instanceof Error ? cause.message : 'Unable to upload learning resource.');
       setUploading(false);
@@ -588,14 +602,15 @@ function UploadResourceModal({
             </Select>
 
             <Select
-              label="4. Academic Session"
+              label="Original academic session"
               value={sessionId}
               onChange={(e) => {
                 setSessionId(e.target.value);
+                setSemesterId('');
                 setCourseOfferingId('');
               }}
             >
-              <option value="">Select session</option>
+              <option value="">Session not recorded</option>
               {catalogue?.sessions.map((s) => (
                 <option key={s.id} value={s.id}>{s.name}</option>
               ))}
@@ -624,15 +639,22 @@ function UploadResourceModal({
               }}
             >
               <option value="">Select semester</option>
-              {catalogue?.semesters.map((s) => (
-                <option key={s.id} value={s.id}>{s.number === 1 ? 'First' : 'Second'} Semester</option>
+              {catalogue?.semesters.filter((s) => !sessionId || String(s.academic_session_id) === sessionId).map((s) => (
+                <option key={s.id} value={s.id}>{s.number === 1 ? 'First' : 'Second'} semester · {catalogue.sessions.find((session) => session.id === s.academic_session_id)?.name}</option>
               ))}
             </Select>
           </div>
 
           <div>
+            <Select label="Course" value={courseId} onChange={(e) => {
+              setCourseId(e.target.value);
+              setCourseOfferingId('');
+            }}>
+              <option value="">Select course</option>
+              {catalogue?.courses.map((course) => <option key={course.id} value={course.id}>{course.code} · {course.title}</option>)}
+            </Select>
             <Select
-              label="7. Registered Course Offering"
+              label="Course offering (if recorded)"
               value={courseOfferingId}
               onChange={(e) => setCourseOfferingId(e.target.value)}
               className="bg-white font-medium"
@@ -681,11 +703,12 @@ function UploadResourceModal({
             <Select
               label="Resource Type"
               value={resourceTypeId}
+              required
               onChange={(e) => setResourceTypeId(e.target.value)}
             >
               <option value="">Select Resource Type</option>
               {catalogue?.resource_types.map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
+                <option key={t.id} value={t.id}>{resourceTypeLabel(t.name)}</option>
               ))}
             </Select>
           </div>
@@ -698,10 +721,11 @@ function UploadResourceModal({
               placeholder="Key concepts covered, textbook chapters, or exam details..."
             />
             <Input
-              label="Academic Session / Exam Year"
-              value={examYear}
-              onChange={(e) => setExamYear(e.target.value)}
-              placeholder="e.g. 2025/2026 Session"
+              label="Source"
+              value={sourceNote}
+              onChange={(e) => setSourceNote(e.target.value)}
+              maxLength={1000}
+              placeholder="e.g. Department archive or original paper reference"
             />
           </div>
         </section>
@@ -733,7 +757,7 @@ function UploadResourceModal({
               ref={uploadInputRef}
               id="resource-files-input"
               multiple
-              accept=".pdf,image/jpeg,image/png,image/webp"
+              accept=".pdf,.docx,.txt,image/jpeg,image/png,image/webp"
               onChange={(e) => {
                 if (e.target.files) addFiles(e.target.files);
                 e.target.value = '';
@@ -760,7 +784,7 @@ function UploadResourceModal({
                 Choose files to upload
               </Button>
               <p className="text-[11px] text-ink-500">
-                Supported formats: PDF (.pdf), JPEG (.jpg, .jpeg), PNG (.png), WebP (.webp). Max 50 MB.
+                PDF, Word, plain text, JPEG, PNG or WebP. Up to 50 MB per file.
               </p>
             </div>
           </div>
@@ -904,7 +928,7 @@ function UploadResourceModal({
         <div className="mt-6 flex justify-end gap-2.5 pt-4 border-t border-ink-100">
           <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
           <Button type="submit" loading={uploading} leftIcon={<Upload className="h-4 w-4" />}>
-            Upload Learning Material
+            {isPublished ? 'Upload and publish' : 'Save draft'}
           </Button>
         </div>
       </form>
@@ -914,17 +938,26 @@ function UploadResourceModal({
 
 function EditResourceModal({
   item,
+  catalogue,
   onClose,
   onSuccess,
 }: {
   item: AdminResourceItem;
+  catalogue: AcademicCatalogue | null;
   onClose: () => void;
   onSuccess: () => void;
 }) {
   const [title, setTitle] = useState(item.title);
   const [description, setDescription] = useState(item.description ?? '');
+  const [sourceNote, setSourceNote] = useState(item.source_note ?? '');
+  const [courseId, setCourseId] = useState(String(item.course_id ?? ''));
+  const [sessionId, setSessionId] = useState(String(item.academic_session_id ?? ''));
+  const [semesterId, setSemesterId] = useState(String(item.semester_id ?? ''));
+  const [levelId, setLevelId] = useState(String(item.academic_level_id ?? ''));
+  const [typeId, setTypeId] = useState(String(item.resource_type_id ?? ''));
   const [isPublished, setIsPublished] = useState(item.is_published);
   const [accessPolicy, setAccessPolicy] = useState(item.access_policy);
+  const [requiresVerification, setRequiresVerification] = useState(item.requires_verification);
   const [previewPolicy, setPreviewPolicy] = useState<'none' | 'public_sample' | 'authenticated_only'>(item.preview_policy ?? 'none');
   const [previewContent, setPreviewContent] = useState(item.preview_content ?? '');
   const [saving, setSaving] = useState(false);
@@ -934,12 +967,23 @@ function EditResourceModal({
     e.preventDefault();
     setSaving(true);
     setErr(null);
+    const changedCourse = Number(courseId || 0) !== (item.course_id ?? 0)
+      || Number(semesterId || 0) !== (item.semester_id ?? 0)
+      || Number(levelId || 0) !== (item.academic_level_id ?? 0);
     try {
       await adminService.updateResource(item.id, {
         title: title.trim(),
         description: description.trim() || null,
+        source_note: sourceNote.trim() || null,
+        course_id: courseId ? Number(courseId) : null,
+        academic_session_id: sessionId ? Number(sessionId) : null,
+        semester_id: semesterId ? Number(semesterId) : null,
+        academic_level_id: levelId ? Number(levelId) : null,
+        resource_type_id: typeId ? Number(typeId) : null,
+        ...(changedCourse ? { course_offering_id: null } : {}),
         is_published: isPublished,
         access_policy: accessPolicy,
+        requires_verification: requiresVerification,
         preview_policy: previewPolicy,
         preview_content: previewContent.trim() || null,
       });
@@ -957,6 +1001,36 @@ function EditResourceModal({
 
         <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} required />
         <Input label="Description" value={description} onChange={(e) => setDescription(e.target.value)} />
+        <Input label="Source" maxLength={1000} value={sourceNote} onChange={(e) => setSourceNote(e.target.value)} />
+        <Select label="Course" value={courseId} onChange={(e) => setCourseId(e.target.value)}>
+          <option value="">Course not recorded</option>
+          {catalogue?.courses.map((course) => <option key={course.id} value={course.id}>{course.code} · {course.title}</option>)}
+        </Select>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Select label="Original academic session" value={sessionId} onChange={(e) => {
+            setSessionId(e.target.value);
+            setSemesterId('');
+          }}>
+            <option value="">Session not recorded</option>
+            {catalogue?.sessions.map((session) => <option key={session.id} value={session.id}>{session.name}</option>)}
+          </Select>
+          <Select label="Semester" value={semesterId} onChange={(e) => setSemesterId(e.target.value)}>
+            <option value="">Semester not recorded</option>
+            {catalogue?.semesters.filter((semester) => !sessionId || String(semester.academic_session_id) === sessionId).map((semester) => (
+              <option key={semester.id} value={semester.id}>
+                {semester.number === 1 ? 'First' : 'Second'} semester · {catalogue.sessions.find((session) => session.id === semester.academic_session_id)?.name}
+              </option>
+            ))}
+          </Select>
+          <Select label="Level" value={levelId} onChange={(e) => setLevelId(e.target.value)}>
+            <option value="">Level not recorded</option>
+            {catalogue?.levels.map((level) => <option key={level.id} value={level.id}>{level.name}</option>)}
+          </Select>
+          <Select label="Material type" value={typeId} onChange={(e) => setTypeId(e.target.value)}>
+            <option value="">Type not recorded</option>
+            {catalogue?.resource_types.map((type) => <option key={type.id} value={type.id}>{resourceTypeLabel(type.name)}</option>)}
+          </Select>
+        </div>
 
         <Select label="Access Policy" value={accessPolicy} onChange={(e) => setAccessPolicy(e.target.value)}>
           <option value="subscription_or_entitlement">Subscription or Entitlement Required</option>
@@ -990,6 +1064,11 @@ function EditResourceModal({
         )}
 
         <div className="flex items-center gap-2">
+          <input type="checkbox" id="edit-material-verification" checked={requiresVerification}
+            onChange={(e) => setRequiresVerification(e.target.checked)} />
+          <label htmlFor="edit-material-verification" className="text-xs font-bold text-ink-800">Require student verification</label>
+        </div>
+        <div className="flex items-center gap-2">
           <input
             type="checkbox"
             id="edit-publish-toggle"
@@ -1004,7 +1083,7 @@ function EditResourceModal({
 
         <div className="mt-6 flex items-center justify-between gap-2.5 pt-3 border-t border-ink-100">
           <Link
-            to={`/materials/${item.id}/read`}
+            to={`/materials/${item.id}?staffPreview=1`}
             target="_blank"
             rel="noreferrer"
             className="inline-flex"
@@ -1014,9 +1093,9 @@ function EditResourceModal({
               size="sm"
               variant="outline"
               leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
-              title="Open in secure watermarked viewer (preview as student)"
+              title="Preview the saved material and its configured access"
             >
-              Preview as student
+              Preview saved material
             </Button>
           </Link>
           <div className="flex items-center gap-2.5">

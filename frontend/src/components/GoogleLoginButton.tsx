@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/auth/AuthContext';
-import { Button } from '@/components/ui/Button';
 import { Alert } from '@/components/ui/Alert';
 
 declare global {
@@ -49,21 +48,22 @@ export function GoogleLoginButton({
 }: GoogleLoginButtonProps) {
   const { signInWithGoogle } = useAuth();
   const navigate = useNavigate();
+  const { state } = useLocation();
   const googleBtnRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
 
-  const handleCredentialResponse = async (credential: string) => {
+  const handleCredentialResponse = useCallback(async (credential: string) => {
     try {
       setLoading(true);
       setErrorMsg(null);
       const res = await signInWithGoogle(credential);
       if (res.ok) {
         if (onSuccess) onSuccess();
-        if (redirectUrl) {
-          navigate(decodeURIComponent(redirectUrl), { replace: true });
+        if (redirectUrl?.startsWith('/') && !redirectUrl.startsWith('//') && !redirectUrl.includes('\\')) {
+          navigate(redirectUrl, { replace: true, state });
         } else if (res.profile?.isAdmin) {
           navigate('/admin', { replace: true });
         } else {
@@ -81,7 +81,7 @@ export function GoogleLoginButton({
     } finally {
       setLoading(false);
     }
-  };
+  }, [signInWithGoogle, onSuccess, onError, redirectUrl, navigate, state]);
 
   useEffect(() => {
     if (!clientId) return;
@@ -119,7 +119,7 @@ export function GoogleLoginButton({
         width: 320,
       });
     }
-  }, [clientId, mode]);
+  }, [clientId, mode, handleCredentialResponse]);
 
   // Demo fallback when VITE_GOOGLE_CLIENT_ID is not configured in local environment
   const handleDemoSignIn = async () => {

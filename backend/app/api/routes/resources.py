@@ -18,14 +18,14 @@ from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import bearer_scheme, get_current_admin, get_current_user, get_user_capabilities, require_capability
+from app.api.dependencies import bearer_scheme, get_current_admin, get_current_user, require_capability
 from app.core.config import settings
 from app.core.security import decode_access_token
 from app.db.database import get_db
 from app.models.resource import Resource
-from app.models.user import Role, User
+from app.models.user import User
 from app.schemas.resource import (
-    PreviewPolicy,
+    ResourceAccessResponse,
     ResourceCategoryCreate,
     ResourceCategoryResponse,
     ResourceFileResponse,
@@ -37,8 +37,10 @@ from app.schemas.resource import (
 )
 from app.models.audit import AuditEvent
 from app.services.errors import ConflictError, NotFoundError, PolicyError
+from app.services.payments import resource_offers
 from app.services.resources import (
     AccessDecision,
+    can_preview_resources,
     can_download_resource,
     create_resource,
     create_resource_category,
@@ -79,15 +81,7 @@ def _read_upload(upload: UploadFile) -> bytes:
 
 
 def _is_admin(db: Session, user: User) -> bool:
-    if user.is_superuser:
-        return True
-    if user.role_id in (1, 2, 9):
-        return True
-    role_name = getattr(user.role, "name", "") if getattr(user, "role", None) else ""
-    if role_name in ("super_admin", "admin", "system_admin", "academic_admin"):
-        return True
-    caps = get_user_capabilities(user, db)
-    return bool({"manage_resources", "preview_resources"} & caps)
+    return can_preview_resources(db, user)
 
 
 def _upload_error(exc: ValueError, content: bytes) -> HTTPException:
@@ -204,6 +198,29 @@ def read_resource(
     return resource
 
 
+@router.get("/{resource_id}/access", response_model=ResourceAccessResponse)
+def check_resource_access(
+    resource_id: int,
+    preview: bool = False,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
+    db: Session = Depends(get_db),
+) -> ResourceAccessResponse:
+    resource = _get_resource_or_404(db, resource_id)
+    user = _get_optional_user(credentials, db)
+    is_admin = user is not None and _is_admin(db, user)
+    if preview and not is_admin:
+        raise HTTPException(status_code=403, detail="Staff preview is required.")
+    if not is_admin and not resource_is_available(resource):
+        raise HTTPException(status_code=404, detail="Resource not found.")
+    decision = resource_access(db, user, resource)
+    offers = []
+    if user is not None and (preview or decision.reason == "subscription_required"):
+        offers = resource_offers(db, user, resource, preview=preview)
+    return ResourceAccessResponse(
+        allowed=decision.allowed, reason=decision.reason, expires_at=decision.expires_at, offers=offers
+    )
+
+
 @router.get("/{resource_id}/preview", response_model=ResourcePreviewResponse)
 def get_resource_preview(
     resource_id: int,
@@ -211,10 +228,10 @@ def get_resource_preview(
     db: Session = Depends(get_db),
 ) -> ResourcePreviewResponse:
     resource = _get_resource_or_404(db, resource_id)
-    if not resource_is_available(resource):
+    user = _get_optional_user(credentials, db)
+    if not resource_is_available(resource) and not (user is not None and _is_admin(db, user)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
 
-    user = _get_optional_user(credentials, db)
     policy = resource.preview_policy or "none"
 
     # If preview policy is none and access is not public:
@@ -315,11 +332,10 @@ def stream_preview_file(
     db: Session = Depends(get_db),
 ) -> FileResponse:
     resource = _get_resource_or_404(db, resource_id)
-    if not resource_is_available(resource):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
-
     user = _get_optional_user(credentials, db)
     is_admin = _is_admin(db, user) if user else False
+    if not resource_is_available(resource) and not is_admin:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
     policy = resource.preview_policy or "none"
 
     if policy == "authenticated_only" and user is None:
@@ -540,6 +556,7 @@ def upload_resource(
     upload: Annotated[UploadFile | None, File()] = None,
     files: Annotated[list[UploadFile] | None, File()] = None,
     description: Annotated[str | None, Form(max_length=10_000)] = None,
+    source_note: Annotated[str | None, Form(max_length=1000)] = None,
     category_id: Annotated[int | None, Form(gt=0)] = None,
     course_id: Annotated[int | None, Form(gt=0)] = None,
     course_offering_id: Annotated[int | None, Form(gt=0)] = None,
@@ -590,6 +607,7 @@ def upload_resource(
             admin,
             title=title,
             description=description,
+            source_note=source_note,
             category_id=category_id,
             course_id=course_id,
             course_offering_id=course_offering_id,

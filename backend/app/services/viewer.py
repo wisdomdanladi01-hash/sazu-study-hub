@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import threading
 import xml.etree.ElementTree as ET
 import zipfile
@@ -23,13 +24,13 @@ DOCX_TYPES = {
 }
 
 
-def extract_docx_text(data: bytes) -> str:
-    """Extract human-readable paragraphs from a Word (.docx) document."""
+def extract_docx_pages(data: bytes, paragraphs_per_page: int = 14) -> list[str]:
+    """Extract cleaned, paginated paragraphs from a Word (.docx) document."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             xml_content = z.read("word/document.xml")
             tree = ET.fromstring(xml_content)
-            paragraphs = []
+            raw_paragraphs = []
             for p in tree.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p"):
                 texts = [
                     node.text
@@ -37,10 +38,38 @@ def extract_docx_text(data: bytes) -> str:
                     if node.text
                 ]
                 if texts:
-                    paragraphs.append("".join(texts))
-            return "\n\n".join(paragraphs) if paragraphs else "No readable text found in document."
-    except Exception:
-        return "Unable to parse Word document content for browser preview."
+                    line = "".join(texts).strip()
+                    if line:
+                        raw_paragraphs.append(line)
+
+        # Clean artifacts: remove repeated tokens, raw drawing text-boxes, and symbol runs
+        cleaned = []
+        prev = None
+        for p in raw_paragraphs:
+            if re.match(r"^[.…\s_—\-]+$", p):
+                continue
+            if re.search(r"(User\s*\d+){3,}", p):
+                continue
+            if p == prev:
+                continue
+            cleaned.append(p)
+            prev = p
+
+        if not cleaned:
+            return ["No readable text found in document."]
+
+        pages = []
+        for i in range(0, len(cleaned), paragraphs_per_page):
+            chunk = cleaned[i : i + paragraphs_per_page]
+            pages.append("\n\n".join(chunk))
+        return pages
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, OSError, RuntimeError):
+        return []
+
+
+def extract_docx_text(data: bytes) -> str:
+    pages = extract_docx_pages(data)
+    return "\n\n".join(pages) or "Unable to parse Word document content for browser preview."
 
 
 _MAX_TEXT_BYTES = 200_000
@@ -50,6 +79,7 @@ _CACHE_MAX_BYTES = 64 * 1024 * 1024
 _cache_lock = threading.Lock()
 _bytes_cache: "OrderedDict[tuple[str, str], bytes]" = OrderedDict()
 _page_count_cache: dict[tuple[str, str], int] = {}
+_docx_pages_cache: dict[tuple[str, str], list[str]] = {}
 
 
 @dataclass(frozen=True)
@@ -150,6 +180,23 @@ def _pdf_page_count(src: SourceFile) -> int:
     return count
 
 
+def _docx_pages(src: SourceFile) -> list[str]:
+    cache_key = (src.storage_key, src.checksum)
+    with _cache_lock:
+        if cache_key in _docx_pages_cache:
+            return _docx_pages_cache[cache_key]
+    pages = extract_docx_pages(_read_source(src))
+    with _cache_lock:
+        if len(_docx_pages_cache) > 256:
+            _docx_pages_cache.clear()
+        _docx_pages_cache[cache_key] = pages
+    return pages
+
+
+def _docx_page_count(src: SourceFile) -> int:
+    return len(_docx_pages(src))
+
+
 def build_page_index(sources: list[SourceFile]) -> tuple[list[PageRef], list[str]]:
     """Return (pages, names_of_files_that_cannot_be_viewed_in_the_browser)."""
     pages: list[PageRef] = []
@@ -168,7 +215,12 @@ def build_page_index(sources: list[SourceFile]) -> tuple[list[PageRef], list[str
         elif src.mime_type in TEXT_TYPES:
             pages.append(PageRef(len(pages) + 1, "text", index, 0))
         elif src.mime_type in DOCX_TYPES:
-            pages.append(PageRef(len(pages) + 1, "text", index, 0))
+            count = _docx_page_count(src)
+            if not count:
+                skipped.append(src.name)
+                continue
+            for page_in_source in range(count):
+                pages.append(PageRef(len(pages) + 1, "text", index, page_in_source))
         else:
             skipped.append(src.name)
         if len(pages) >= settings.viewer_max_pages:
@@ -183,7 +235,11 @@ def render_page(sources: list[SourceFile], page: PageRef, watermark: str) -> tup
 
     if page.kind == "text":
         if src.mime_type in DOCX_TYPES:
-            text = extract_docx_text(data)
+            pages_list = _docx_pages(src)
+            if page.page_in_source < len(pages_list):
+                text = pages_list[page.page_in_source]
+            else:
+                text = pages_list[-1] if pages_list else "No readable text on this page."
             return text.encode("utf-8"), "text/plain; charset=utf-8"
         text = data[:_MAX_TEXT_BYTES].decode("utf-8", errors="replace")
         return text.encode("utf-8"), "text/plain; charset=utf-8"

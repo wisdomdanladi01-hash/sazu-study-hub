@@ -589,6 +589,95 @@ def test_subscription_payment_grants_resource_download_until_semester_end(
     assert denied.status_code == 403
 
 
+def test_archive_access_and_document_checkout_keep_their_scope(client, db_session, monkeypatch):
+    from app.services import payments
+
+    _, student, semester, semester_pass = setup_subscription_data(db_session)
+    level_id = db_session.scalar(select(StudentAcademicProfile.verified_level_id).where(
+        StudentAcademicProfile.user_id == student.id
+    ))
+    session = AcademicSession(
+        name="2024/2025",
+        starts_on=semester.starts_on - timedelta(days=730),
+        ends_on=semester.ends_on - timedelta(days=550),
+    )
+    db_session.add(session)
+    db_session.flush()
+    terms = [
+        Semester(
+            academic_session_id=session.id,
+            number=number,
+            starts_on=session.starts_on + timedelta(days=60 * (number - 1)),
+            ends_on=session.starts_on + timedelta(days=60 * number),
+        )
+        for number in (1, 2)
+    ]
+    db_session.add_all(terms)
+    db_session.flush()
+    papers = [
+        Resource(
+            title=f"Past test for semester {term.number}",
+            source_note="Department archive",
+            file_name="paper.pdf",
+            storage_path="resources/paper.pdf",
+            mime_type="application/pdf",
+            file_size_bytes=120,
+            semester_id=term.id,
+            academic_level_id=level_id,
+            is_published=True,
+        )
+        for term in terms
+    ]
+    one_document = AccessPackage(
+        name="Single document",
+        package_type="resource_package",
+        academic_level_id=level_id,
+        price_minor=30000,
+        currency="NGN",
+        is_active=True,
+    )
+    db_session.add_all([*papers, one_document])
+    db_session.commit()
+    first, second = papers
+    headers = {"Authorization": f"Bearer {create_access_token(student.id)}"}
+
+    archive = client.get("/api/v1/resources", params={
+        "academic_session_id": session.id, "semester_number": 1, "limit": 1,
+    }).json()
+    assert archive["total"] == 1
+    assert archive["items"][0]["id"] == first.id
+    assert archive["items"][0]["academic_session"]["name"] == session.name
+    assert archive["items"][0]["source_note"] == "Department archive"
+    first_access = client.get(f"/api/v1/resources/{first.id}/access", headers=headers).json()
+    second_access = client.get(f"/api/v1/resources/{second.id}/access", headers=headers).json()
+    assert {offer["package_id"] for offer in first_access["offers"]} == {semester_pass.id, one_document.id}
+    assert [offer["package_id"] for offer in second_access["offers"]] == [one_document.id]
+    assert client.post("/api/v1/payments/initialize", headers=headers, json={
+        "package_id": semester_pass.id, "resource_id": second.id,
+    }).status_code == 422
+    assert initialize_as_student(client, student, one_document).status_code == 422
+
+    monkeypatch.setattr(payments, "initialize_transaction", lambda **kwargs: "https://checkout.paystack.com/test")
+    monkeypatch.setattr(payments, "verify_transaction", lambda ref: successful_transaction(ref, amount_minor=30000))
+    wrong_quote = client.post("/api/v1/payments/initialize", headers=headers, json={
+        "package_id": one_document.id, "resource_id": first.id, "expected_amount_minor": 29900,
+    })
+    assert wrong_quote.status_code == 409
+    checkout = client.post("/api/v1/payments/initialize", headers=headers, json={
+        "package_id": one_document.id, "resource_id": first.id, "expected_amount_minor": 30000,
+    })
+    assert checkout.status_code == 201, checkout.text
+    assert checkout.json()["amount_minor"] == first_access["offers"][0]["amount_minor"]
+    path = f"/api/v1/payments/{checkout.json()['reference']}/verify"
+    assert client.post(path).status_code == 401
+    verified = client.post(path, headers=headers)
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["payment"]["resource_id"] == first.id
+    assert verified.json()["access_granted"] is True
+    assert can_download_resource(db_session, student, first)
+    assert not can_download_resource(db_session, student, second)
+
+
 def test_revoked_subscription_entitlement_denies_access(
     client, db_session, monkeypatch
 ):

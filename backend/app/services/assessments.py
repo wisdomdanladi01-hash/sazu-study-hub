@@ -37,7 +37,7 @@ from app.schemas.assessment import (
     ReviewItem,
 )
 from app.services.errors import ConflictError, NotFoundError, PolicyError
-from app.services.resources import is_verified_student, find_paid_entitlement
+from app.services.resources import find_paid_entitlement, is_verified_student, resource_access, resource_is_available
 
 # A short grace period so a submit that was in flight when the timer ended still counts.
 SUBMIT_GRACE_SECONDS = 20
@@ -48,6 +48,7 @@ _LOCK_MESSAGES = {
     "sign_in_required": "Sign in to take this test.",
     "verification_required": "Your student verification must be approved before you can take this test.",
     "subscription_required": "An active subscription is required to take this test.",
+    "material_unavailable": "One of the source materials is unavailable.",
 }
 
 
@@ -432,20 +433,32 @@ def assessment_lock_reason(db: Session, user: User | None, config: AssessmentCon
         return None
     if user is None:
         return "sign_in_required"
+    source_ids = set(config.resource_ids)
+    if not source_ids:
+        source_ids = set(db.scalars(
+            pool_query(config).with_only_columns(AssessmentQuestion.resource_id)
+            .where(AssessmentQuestion.resource_id.is_not(None))
+            .distinct()
+        ))
+    sources = list(db.scalars(select(Resource).where(Resource.id.in_(source_ids)))) if source_ids else []
+    if len(sources) != len(source_ids) or any(not resource_is_available(source) for source in sources):
+        return "material_unavailable"
     if not config.requires_subscription:
         return None
     if not is_verified_student(db, user):
         return "verification_required"
+    if any(not resource_access(db, user, source).allowed for source in sources):
+        return "subscription_required"
+    if any(source.access_policy != "public" for source in sources):
+        return None
     found = find_paid_entitlement(
         db, user, resource_id=None, course_id=config.course_id, semester_id=config.semester_id
     )
-    if found is None and config.resource_links:
-        for link in config.resource_links:
-            found = find_paid_entitlement(
-                db, user, resource_id=link.resource_id, course_id=None, semester_id=None
-            )
-            if found is not None:
-                break
+    if found is None and sources and all(
+        find_paid_entitlement(db, user, resource_id=source.id, course_id=None, semester_id=None)
+        is not None for source in sources
+    ):
+        return None
     return None if found is not None else "subscription_required"
 
 
@@ -459,10 +472,13 @@ def _attempts_for(db: Session, user_id: int, config_id: int) -> list[AssessmentA
     )
 
 
-def list_public_configs(db: Session, user: User | None, *, is_admin: bool) -> list[ConfigPublicResponse]:
-    configs = list(
-        db.scalars(select(AssessmentConfig).where(AssessmentConfig.is_published.is_(True)).order_by(AssessmentConfig.id.desc()))
-    )
+def list_public_configs(
+    db: Session, user: User | None, *, is_admin: bool, resource_id: int | None = None
+) -> list[ConfigPublicResponse]:
+    query = select(AssessmentConfig).where(AssessmentConfig.is_published.is_(True))
+    if resource_id is not None:
+        query = query.where(AssessmentConfig.resource_links.any(AssessmentConfigResource.resource_id == resource_id))
+    configs = list(db.scalars(query.order_by(AssessmentConfig.id.desc())))
     items: list[ConfigPublicResponse] = []
     for config in configs:
         size = pool_size(db, config)
@@ -504,13 +520,16 @@ def start_attempt(db: Session, user: User, config: AssessmentConfig, *, is_admin
     if reason is not None:
         raise PolicyError(_LOCK_MESSAGES[reason])
 
+    db.scalar(select(User.id).where(User.id == user.id).with_for_update())
     attempts = _attempts_for(db, user.id, config.id)
     for attempt in attempts:
         if attempt.status == "in_progress":
-            finalize_if_expired(db, attempt)
+            finalize_if_expired(db, attempt, commit=False)
             if attempt.status == "in_progress":
+                db.commit()
                 return attempt  # resume rather than start a second sitting
     if config.max_attempts is not None and len(attempts) >= config.max_attempts:
+        db.commit()
         raise PolicyError("You have used all of your attempts for this test.")
 
     pool = list(db.scalars(pool_query(config)))
@@ -537,6 +556,13 @@ def start_attempt(db: Session, user: User, config: AssessmentConfig, *, is_admin
         started_at=now,
         expires_at=now + timedelta(minutes=config.duration_minutes),
         question_ids=[question.id for question in chosen],
+        question_snapshot={
+            "course_id": config.course_id,
+            "title": config.title,
+            "pass_mark_percent": config.pass_mark_percent,
+            "reveal_answers": config.reveal_answers,
+            "questions": [_question_data(question) for question in chosen],
+        },
         option_orders=option_orders,
         answers={},
         total_questions=len(chosen),
@@ -547,33 +573,62 @@ def start_attempt(db: Session, user: User, config: AssessmentConfig, *, is_admin
 
 
 def get_attempt(db: Session, user: User, attempt_id: int) -> AssessmentAttempt:
-    attempt = db.get(AssessmentAttempt, attempt_id)
-    if attempt is None or attempt.user_id != user.id:
+    attempt = db.scalar(
+        select(AssessmentAttempt)
+        .where(AssessmentAttempt.id == attempt_id, AssessmentAttempt.user_id == user.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if attempt is None:
         raise NotFoundError("Attempt not found.")
     finalize_if_expired(db, attempt)
     return attempt
 
 
-def _questions_by_id(db: Session, ids: list[int]) -> dict[int, AssessmentQuestion]:
-    rows = db.scalars(select(AssessmentQuestion).where(AssessmentQuestion.id.in_(ids)))
-    return {row.id: row for row in rows}
+def _question_data(question: AssessmentQuestion) -> dict[str, Any]:
+    return {
+        "id": question.id,
+        "text": question.text,
+        "options": question.options,
+        "correct_key": question.correct_key,
+        "explanation": question.explanation,
+        "topic": question.topic,
+        "resource_id": question.resource_id,
+    }
 
 
-def _ordered_options(attempt: AssessmentAttempt, question: AssessmentQuestion) -> list[OptionPublic]:
-    by_key = {option["key"]: option["text"] for option in question.options}
-    order = attempt.option_orders.get(str(question.id)) or list(by_key)
+def _attempt_questions(db: Session, attempt: AssessmentAttempt) -> dict[int, dict[str, Any]]:
+    if attempt.question_snapshot is not None:
+        return {question["id"]: question for question in attempt.question_snapshot["questions"]}
+    rows = db.scalars(select(AssessmentQuestion).where(AssessmentQuestion.id.in_(attempt.question_ids)))
+    return {question.id: _question_data(question) for question in rows}
+
+
+def _attempt_settings(db: Session, attempt: AssessmentAttempt) -> tuple[str, int, bool]:
+    if attempt.question_snapshot is not None:
+        saved = attempt.question_snapshot
+        return saved["title"], saved["pass_mark_percent"], saved["reveal_answers"]
+    config = db.get(AssessmentConfig, attempt.config_id)
+    if config is None:
+        return "Test", 50, True
+    return config.title, config.pass_mark_percent, config.reveal_answers
+
+
+def _ordered_options(attempt: AssessmentAttempt, question: dict[str, Any]) -> list[OptionPublic]:
+    by_key = {option["key"]: option["text"] for option in question["options"]}
+    order = attempt.option_orders.get(str(question["id"])) or list(by_key)
     return [OptionPublic(key=key, text=by_key[key]) for key in order if key in by_key]
 
 
 def attempt_response(db: Session, attempt: AssessmentAttempt) -> AttemptResponse:
     """Questions for the sitting. Never includes correct answers or explanations."""
-    questions = _questions_by_id(db, attempt.question_ids)
-    config = db.get(AssessmentConfig, attempt.config_id)
+    questions = _attempt_questions(db, attempt)
+    title, _, _ = _attempt_settings(db, attempt)
     now = datetime.now(timezone.utc)
     return AttemptResponse(
         id=attempt.id,
         config_id=attempt.config_id,
-        title=config.title if config else "Test",
+        title=title,
         status=attempt.status,
         started_at=attempt.started_at,
         expires_at=attempt.expires_at,
@@ -584,7 +639,7 @@ def attempt_response(db: Session, attempt: AssessmentAttempt) -> AttemptResponse
             AttemptQuestion(
                 id=question_id,
                 number=index,
-                text=questions[question_id].text,
+                text=questions[question_id]["text"],
                 options=_ordered_options(attempt, questions[question_id]),
             )
             for index, question_id in enumerate(attempt.question_ids, start=1)
@@ -610,29 +665,30 @@ def save_answer(db: Session, attempt: AssessmentAttempt, question_id: int, answe
     db.commit()
 
 
-def _grade(db: Session, attempt: AssessmentAttempt, final_status: str) -> None:
-    questions = _questions_by_id(db, attempt.question_ids)
+def _grade(db: Session, attempt: AssessmentAttempt, final_status: str, *, commit: bool = True) -> None:
+    questions = _attempt_questions(db, attempt)
     answers = attempt.answers or {}
     correct = sum(
         1 for question_id in attempt.question_ids
-        if question_id in questions and answers.get(str(question_id)) == questions[question_id].correct_key
+        if question_id in questions and answers.get(str(question_id)) == questions[question_id]["correct_key"]
     )
-    config = db.get(AssessmentConfig, attempt.config_id)
+    _, pass_mark, _ = _attempt_settings(db, attempt)
     percent = round(correct / attempt.total_questions * 100, 1) if attempt.total_questions else 0.0
     attempt.correct_count = correct
     attempt.score_percent = percent
-    attempt.passed = percent >= (config.pass_mark_percent if config else 50)
+    attempt.passed = percent >= pass_mark
     attempt.status = final_status
     attempt.submitted_at = datetime.now(timezone.utc)
-    db.commit()
+    if commit:
+        db.commit()
 
 
-def finalize_if_expired(db: Session, attempt: AssessmentAttempt) -> None:
+def finalize_if_expired(db: Session, attempt: AssessmentAttempt, *, commit: bool = True) -> None:
     if attempt.status != "in_progress":
         return
     deadline = _utc(attempt.expires_at) + timedelta(seconds=SUBMIT_GRACE_SECONDS)
     if datetime.now(timezone.utc) > deadline:
-        _grade(db, attempt, "expired")
+        _grade(db, attempt, "expired", commit=commit)
 
 
 def submit_attempt(db: Session, attempt: AssessmentAttempt) -> AssessmentAttempt:
@@ -644,12 +700,11 @@ def submit_attempt(db: Session, attempt: AssessmentAttempt) -> AssessmentAttempt
 def attempt_result(db: Session, attempt: AssessmentAttempt) -> AttemptResult:
     if attempt.status == "in_progress":
         raise PolicyError("Submit the test to see your results.")
-    config = db.get(AssessmentConfig, attempt.config_id)
-    reveal = bool(config.reveal_answers) if config else True
+    title, pass_mark, reveal = _attempt_settings(db, attempt)
     answers = attempt.answers or {}
     review: list[ReviewItem] = []
     if reveal:
-        questions = _questions_by_id(db, attempt.question_ids)
+        questions = _attempt_questions(db, attempt)
         for index, question_id in enumerate(attempt.question_ids, start=1):
             question = questions.get(question_id)
             if question is None:
@@ -659,25 +714,27 @@ def attempt_result(db: Session, attempt: AssessmentAttempt) -> AttemptResult:
                 ReviewItem(
                     question_id=question_id,
                     number=index,
-                    text=question.text,
+                    text=question["text"],
                     options=_ordered_options(attempt, question),
                     chosen_key=chosen,
-                    correct_key=question.correct_key,
-                    is_correct=chosen == question.correct_key,
-                    explanation=question.explanation,
+                    correct_key=question["correct_key"],
+                    is_correct=chosen == question["correct_key"],
+                    explanation=question["explanation"],
+                    topic=question["topic"],
+                    resource_id=question["resource_id"],
                 )
             )
     percent = attempt.score_percent or 0.0
     return AttemptResult(
         attempt_id=attempt.id,
         config_id=attempt.config_id,
-        title=config.title if config else "Test",
+        title=title,
         status=attempt.status,
         total_questions=attempt.total_questions,
         answered=len(answers),
         correct_count=attempt.correct_count or 0,
         score_percent=percent,
-        pass_mark_percent=config.pass_mark_percent if config else 50,
+        pass_mark_percent=pass_mark,
         passed=bool(attempt.passed),
         grade=grade_label(percent),
         submitted_at=attempt.submitted_at,
@@ -694,4 +751,7 @@ def list_attempts(db: Session, user: User) -> list[tuple[AssessmentAttempt, str]
         .order_by(AssessmentAttempt.id.desc())
         .limit(100)
     ).all()
-    return [(attempt, title) for attempt, title in rows]
+    return [
+        (attempt, attempt.question_snapshot["title"] if attempt.question_snapshot else title)
+        for attempt, title in rows
+    ]

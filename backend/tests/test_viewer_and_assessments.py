@@ -440,6 +440,154 @@ def test_config_draws_only_from_selected_resources_and_topics(client, db_session
     assert mismatch.status_code == 422
 
 
+def test_paid_practice_checks_all_sources_and_freezes_the_attempt(client, db_session):
+    _, admin_headers = make_admin(db_session)
+    student, headers = make_student(db_session, "paper-review@example.com")
+    course = make_course(db_session)
+    sources = [
+        upload_resource(
+            client, admin_headers, content=make_pdf(1), filename=f"source-{number}.pdf",
+            mime="application/pdf", access_policy="entitlement_only", course_id=str(course.id),
+        )
+        for number in (1, 2)
+    ]
+    question = add_question(
+        client, admin_headers, course.id, "Original question", resource_id=sources[0], topic="Sorting"
+    )
+    add_question(client, admin_headers, course.id, "Second question", resource_id=sources[1])
+    config = add_config(
+        client, admin_headers, course.id, resource_ids=sources, requires_subscription=True, question_count=2
+    )
+    config_id = config["id"]
+    grant_resource_entitlement(db_session, student, sources[0])
+    linked = client.get("/api/v1/assessments", headers=headers, params={"resource_id": sources[0]})
+    assert [item["id"] for item in linked.json()] == [config_id]
+    assert linked.json()[0]["locked"] is True
+    path = f"/api/v1/assessments/{config_id}/attempts"
+    assert client.post(path, headers=headers).status_code == 403
+    grant_resource_entitlement(db_session, student, sources[1])
+    started = client.post(path, headers=headers)
+    assert started.status_code == 201, started.text
+    attempt_id = started.json()["id"]
+
+    edited = client.patch(
+        f"/api/v1/admin/assessments/questions/{question['id']}",
+        headers=admin_headers, json={"text": "Edited question", "correct_answer": "A"},
+    )
+    assert edited.status_code == 200, edited.text
+    edited = client.patch(
+        f"/api/v1/admin/assessments/configs/{config_id}",
+        headers=admin_headers, json={"pass_mark_percent": 80},
+    )
+    assert edited.status_code == 200, edited.text
+    attempt_path = f"/api/v1/assessments/attempts/{attempt_id}"
+    answer = client.put(f"{attempt_path}/answers", headers=headers, json={
+        "question_id": question["id"], "answer_key": "B",
+    })
+    assert answer.status_code == 204
+    finished = client.post(f"{attempt_path}/submit", headers=headers)
+    assert finished.status_code == 200, finished.text
+    result = finished.json()
+    assert result["score_percent"] == 50
+    assert result["passed"] is True
+    review = next(item for item in result["review"] if item["question_id"] == question["id"])
+    assert (review["text"], review["resource_id"], review["topic"]) == ("Original question", sources[0], "Sorting")
+    assert client.get("/api/v1/assessments/attempts", headers=headers).json()[0]["score_percent"] == 50
+
+
+def test_study_overview_uses_practice_and_current_material_access(client, db_session):
+    _, admin_headers = make_admin(db_session)
+    _, headers = make_student(db_session, "study-results@example.com")
+    _, other_headers = make_student(db_session, "study-empty@example.com")
+    course = make_course(db_session)
+    public = upload_resource(
+        client, admin_headers, content=make_pdf(1), filename="sorting.pdf", mime="application/pdf",
+        course_id=str(course.id), title="Sorting handout", access_policy="public",
+    )
+    loops = upload_resource(
+        client, admin_headers, content=make_pdf(1), filename="loops.pdf", mime="application/pdf",
+        course_id=str(course.id), title="Loops handout", access_policy="public",
+    )
+    restricted = upload_resource(
+        client, admin_headers, content=make_pdf(1), filename="restricted.pdf", mime="application/pdf",
+        course_id=str(course.id), title="Restricted handout", access_policy="entitlement_only",
+    )
+    questions = [
+        add_question(
+            client, admin_headers, course.id, f"Sorting {number}", topic="Sorting",
+            resource_id=restricted if number == 0 else public,
+        )
+        for number in range(3)
+    ]
+    strong = [
+        add_question(client, admin_headers, course.id, f"Loops {number}", topic="Loops", resource_id=loops)
+        for number in range(3)
+    ]
+    hidden = [
+        add_question(client, admin_headers, course.id, f"Hidden {number}", topic="Hidden")
+        for number in range(3)
+    ]
+    weak_test = add_config(client, admin_headers, course.id, topics=["Sorting"])
+    strong_test = add_config(client, admin_headers, course.id, topics=["Loops"])
+    hidden_test = add_config(client, admin_headers, course.id, topics=["Hidden"], reveal_answers=False)
+
+    for config, items, answer in (
+        (weak_test, questions, "A"), (weak_test, questions, "A"), (strong_test, strong, "B"),
+        (hidden_test, hidden, "A"),
+    ):
+        started = client.post(f"/api/v1/assessments/{config['id']}/attempts", headers=headers)
+        assert started.status_code == 201, started.text
+        path = f"/api/v1/assessments/attempts/{started.json()['id']}"
+        for question in items:
+            response = client.put(f"{path}/answers", headers=headers, json={
+                "question_id": question["id"], "answer_key": answer,
+            })
+            assert response.status_code == 204
+        assert client.post(f"{path}/submit", headers=headers).status_code == 200
+
+    response = client.get("/api/v1/study/overview", headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "private, no-store"
+    study = response.json()
+    assert (study["completed_attempts"], study["average_score"]) == (4, 25)
+    assert [(topic["topic"], topic["answered"]) for topic in study["focus_topics"]] == [("Sorting", 3)]
+    assert [(topic["topic"], topic["accuracy"]) for topic in study["strengths"]] == [("Loops", 100)]
+    assert study["recommendations"][0]["reason"] == "topic_review"
+    assert study["recommendations"][0]["material"] == {"id": public, "title": "Sorting handout"}
+    assert study["recommendations"][0]["practice"]["id"] == weak_test["id"]
+    assert study["recommendations"][1]["reason"] == "strength"
+    assert study["recommendations"][1]["material"] == {"id": loops, "title": "Loops handout"}
+    assert study["recommendations"][1]["practice"]["id"] == strong_test["id"]
+    assert "correct_key" not in response.text
+    assert client.get("/api/v1/study/overview", headers=other_headers).json()["completed_attempts"] == 0
+    assert client.get("/api/v1/study/overview").status_code == 401
+
+
+def test_study_plan_dated_tasks_belong_to_the_current_student(client, db_session):
+    _, headers = make_student(db_session, "plan-owner@example.com")
+    _, other_headers = make_student(db_session, "plan-other@example.com")
+    path = "/api/v1/study/tasks"
+    created = client.post(path, headers=headers, json={
+        "title": " Review lecture notes ", "scheduled_for": "2027-01-05",
+    })
+    assert created.status_code == 201, created.text
+    task_id = created.json()["id"]
+    assert created.json()["title"] == "Review lecture notes"
+    assert client.get(path, headers=other_headers).json() == []
+    assert client.patch(f"{path}/{task_id}", headers=other_headers, json={"completed": True}).status_code == 404
+    assert client.delete(f"{path}/{task_id}", headers=other_headers).status_code == 404
+
+    updated = client.patch(f"{path}/{task_id}", headers=headers, json={
+        "completed": True, "scheduled_for": "2027-01-08",
+    })
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["completed_at"] is not None
+    assert updated.json()["scheduled_for"] == "2027-01-08"
+    assert client.patch(f"{path}/{task_id}", headers=headers, json={"completed": False}).json()["completed_at"] is None
+    assert client.delete(f"{path}/{task_id}", headers=headers).status_code == 204
+    assert client.get(path, headers=headers).json() == []
+
+
 def test_csv_import_is_all_or_nothing(client, db_session):
     _admin, admin_headers = make_admin(db_session)
     course = make_course(db_session, "COS 102")

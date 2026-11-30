@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_admin, get_current_user, get_optional_user, require_capability
+from app.core.config import settings
 from app.db.database import get_db
 from app.models.academic import Semester
 from app.models.commerce import AccessPackage, Payment
@@ -35,6 +36,9 @@ from app.services.payments import (
     get_user_subscriptions,
     initialize_payment,
     list_subscription_packages,
+    package_access_window,
+    package_price,
+    payment_access,
     subscription_status_for_payment,
     update_subscription_package,
     verify_payment,
@@ -56,6 +60,7 @@ def _payment_response(payment: Payment) -> PaymentResponse:
         user_id=payment.user_id,
         reference=payment.provider_reference or payment.idempotency_key,
         package_id=payment.package_id,
+        resource_id=payment.resource_id,
         subscription_id=payment.subscription_id,
         status=payment.status,
         provider_status=payment.provider_status,
@@ -90,6 +95,7 @@ def _package_response(
     buyers_count: int = 0,
     total_revenue_minor: int = 0,
     effective_price_minor: int | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> SubscriptionPackageResponse:
     return SubscriptionPackageResponse(
         id=package.id,
@@ -108,6 +114,8 @@ def _package_response(
         target_name=target_name,
         semester_starts_on=semester.starts_on if semester else None,
         semester_ends_on=semester.ends_on if semester else None,
+        access_starts_at=window[0] if window else None,
+        access_expires_at=window[1] if window else None,
         available_from=package.available_from,
         available_until=package.available_until,
         is_active=package.is_active,
@@ -139,11 +147,7 @@ def available_subscription_packages(
     is_active_sub = _user_has_any_active_subscription(db, user.id, now) if user else False
     results = []
     for package, semester, target_name, buyers, rev in list_subscription_packages(db):
-        eff_price = (
-            package.subscriber_price_minor
-            if (is_active_sub and package.subscriber_price_minor is not None)
-            else package.price_minor
-        )
+        eff_price = package_price(package, is_active_sub)
         results.append(
             _package_response(
                 package,
@@ -152,6 +156,7 @@ def available_subscription_packages(
                 buyers,
                 rev,
                 effective_price_minor=eff_price,
+                window=package_access_window(db, package, now),
             )
         )
     return results
@@ -247,22 +252,18 @@ def remove_subscription_package(
 )
 def initialize_subscription_payment(
     data: PaymentInitializeRequest,
-    request: Request,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PaymentInitializeResponse:
-    target_callback = data.callback_url
-    if not target_callback:
-        origin = request.headers.get("origin") or request.headers.get("referer")
-        if origin:
-            clean_origin = origin.split("?")[0].rstrip("/")
-            for subpath in ("/pricing", "/materials", "/courses", "/dashboard"):
-                if subpath in clean_origin:
-                    clean_origin = clean_origin.split(subpath)[0]
-            target_callback = f"{clean_origin}/payment/return"
+    callbacks = {f"{origin.rstrip('/')}/payment/return" for origin in settings.cors_origins}
+    callbacks.add(settings.paystack_callback_url)
+    target_callback = data.callback_url if data.callback_url in callbacks else settings.paystack_callback_url
 
     try:
-        payment = initialize_payment(db, user, data.package_id, callback_url=target_callback)
+        payment = initialize_payment(
+            db, user, data.package_id, callback_url=target_callback, resource_id=data.resource_id,
+            expected_amount_minor=data.expected_amount_minor,
+        )
     except (ConflictError, NotFoundError, PolicyError) as exc:
         _raise_service_error(exc)
     except PaystackNotConfigured as exc:
@@ -306,12 +307,12 @@ def initiate_subscription_payment(
 def verify_own_payment(
     reference: Annotated[str, Path(min_length=1, max_length=200)],
     response: Response,
-    user: User | None = Depends(get_optional_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PaymentVerificationResponse:
     try:
         payment, subscription = verify_payment(
-            db, reference, owner_user_id=user.id if user else None
+            db, reference, owner_user_id=user.id
         )
     except NotFoundError as exc:
         _raise_service_error(exc)
@@ -323,9 +324,12 @@ def verify_own_payment(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     if payment.status == "pending":
         response.status_code = status.HTTP_202_ACCEPTED
+    access_granted, starts_at = payment_access(db, user, payment)
     return PaymentVerificationResponse(
         payment=_payment_response(payment),
         subscription_status=subscription_status_for_payment(payment, subscription),
+        access_granted=access_granted,
+        access_starts_at=starts_at,
     )
 
 

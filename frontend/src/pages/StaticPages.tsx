@@ -1,6 +1,7 @@
+import { Link } from 'react-router-dom';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
-import { Info } from 'lucide-react';
+import { ArrowRight, BookOpen, CalendarDays, Info, ListChecks } from 'lucide-react';
 
 interface StaticPageProps {
   title: string;
@@ -20,19 +21,60 @@ function StaticPage({ title, badge = 'Information', children }: StaticPageProps)
 
 export function AboutPage() {
   return (
-    <StaticPage title="About SAZU Study Hub" badge="About">
-      <p>SAZU Study Hub helps students discover learning materials organized around their academic programmes and courses.</p>
-      <h3>What you can do</h3>
-      <ul>
-        <li>Browse available learning materials and their course details.</li>
-        <li>Create an account and submit academic details for verification.</li>
-        <li>View available subscription packages and payment history.</li>
-      </ul>
-      <h3>Materials and availability</h3>
-      <p>Materials are made available as they are added to the platform. Check each resource's details and access requirements before downloading.</p>
-      <h3>Institutional information</h3>
-      <p>SAZU Study Hub is an independent learning resource platform and is not an official service of Sa'adu Zungur University.</p>
-    </StaticPage>
+    <article>
+      <section className="bg-gradient-to-b from-[#f3f7ee] to-white">
+        <div className="container-page pb-6 pt-9 sm:pt-14">
+          <div className="mb-6 max-w-3xl sm:mb-8">
+            <h1 className="font-display text-4xl font-extrabold tracking-tight text-ink-950 sm:text-5xl">About SAZU Study Hub</h1>
+            <p className="mt-4 text-base leading-relaxed text-ink-700 sm:text-lg">
+              Our goal is to help students at Sa’adu Zungur University succeed in their studies and make the most of their time at university. We bring course materials, past papers, and practice tools together so students can spend their study time on the work that matters.
+            </p>
+          </div>
+          <figure>
+            <img src="/images/study-hub-library-wide.webp"
+              srcSet="/images/study-hub-library-small.webp 768w, /images/study-hub-library-wide.webp 1600w"
+              sizes="(max-width: 768px) 100vw, min(92vw, 1200px)"
+              width={1600} height={1068}
+              alt="Three students sitting together outdoors and sharing a laptop"
+              className="aspect-[4/3] w-full rounded-[1.75rem] object-cover object-[50%_55%] sm:aspect-[16/9]" />
+            <figcaption className="mt-2 text-right text-xs text-ink-500">
+              <a href="https://www.pexels.com/photo/1438072/" className="hover:underline">Photo from Pexels</a>
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section className="container-page grid items-start gap-6 py-8 sm:py-12 lg:grid-cols-[0.75fr_1.25fr]">
+        <div>
+          <h2 className="font-display text-2xl font-bold tracking-tight text-ink-950 sm:text-3xl">Support through each academic session</h2>
+          <p className="mt-3 text-sm leading-relaxed text-ink-600 sm:text-base">
+            SAZU Study Hub is an independent study platform for the university’s students. Materials can be browsed by course, level, semester, and original academic session. A resource’s source is shown when recorded, including materials shared for supplementary reading.
+          </p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-3">
+          {[
+            { icon: BookOpen, title: 'Find what you need', text: 'Open course handouts, past tests, and exams, with offline reading where available.' },
+            { icon: ListChecks, title: 'Use practice to revise', text: 'Review explanations and see which topics would benefit from another study session.' },
+            { icon: CalendarDays, title: 'Plan around your week', text: 'Schedule revision and return to the material or test when it’s time to study.' },
+          ].map(({ icon: Icon, title, text }) => (
+            <div key={title} className="rounded-2xl border border-ink-200 bg-white p-4">
+              <Icon className="h-5 w-5 text-teal-800" aria-hidden="true" />
+              <h3 className="mt-3 font-display font-bold text-ink-950">{title}</h3>
+              <p className="mt-1.5 text-sm leading-relaxed text-ink-600">{text}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="container-page pb-10 sm:pb-14">
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-ink-950 p-5 text-white sm:p-7">
+          <h2 className="font-display text-xl font-bold text-white">Find a material for your next study session</h2>
+          <Link to="/materials" className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-ink-950 hover:bg-teal-50">
+            Browse materials <ArrowRight className="h-4 w-4" />
+          </Link>
+        </div>
+      </section>
+    </article>
   );
 }
 

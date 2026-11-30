@@ -56,7 +56,7 @@ export function PaymentsPage() {
               <li key={payment.id} className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="font-semibold text-ink-900">{payment.package?.name ?? 'Subscription payment'}</p>
-                  <p className="text-xs text-ink-500 mt-0.5 font-mono break-all">{payment.provider_reference ?? `Payment ${payment.id}`}</p>
+                  <p className="text-xs text-ink-500 mt-0.5 font-mono break-all">{payment.reference ?? `Payment ${payment.id}`}</p>
                   <p className="text-xs text-ink-500 mt-0.5">{formatDateTime(payment.created_at)}</p>
                 </div>
                 <div className="flex items-center gap-3 shrink-0">

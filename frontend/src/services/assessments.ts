@@ -17,7 +17,7 @@ export interface PracticeConfig {
   max_attempts: number | null;
   requires_subscription: boolean;
   locked: boolean;
-  lock_reason: 'sign_in_required' | 'verification_required' | 'subscription_required' | null;
+  lock_reason: 'sign_in_required' | 'verification_required' | 'subscription_required' | 'material_unavailable' | null;
   attempts_used: number;
   in_progress_attempt_id: number | null;
   best_score_percent: number | null;
@@ -57,6 +57,8 @@ export interface ReviewItem {
   correct_key: string | null;
   is_correct: boolean;
   explanation: string | null;
+  topic: string | null;
+  resource_id: number | null;
 }
 
 export interface AttemptResult {
@@ -76,8 +78,20 @@ export interface AttemptResult {
   review: ReviewItem[];
 }
 
+export interface AttemptSummary {
+  attempt_id: number;
+  config_id: number;
+  title: string;
+  status: Attempt['status'];
+  started_at: string;
+  expires_at: string;
+  score_percent: number | null;
+  passed: boolean | null;
+}
+
 export const assessmentService = {
-  list: () => apiRequest<PracticeConfig[]>('/assessments'),
+  list: (resourceId?: number) => apiRequest<PracticeConfig[]>(resourceId ? `/assessments?resource_id=${resourceId}` : '/assessments'),
+  history: () => apiRequest<AttemptSummary[]>('/assessments/attempts'),
   start: (configId: number) => apiRequest<Attempt>(`/assessments/${configId}/attempts`, { method: 'POST' }),
   getAttempt: (attemptId: number) => apiRequest<Attempt>(`/assessments/attempts/${attemptId}`),
   saveAnswer: (attemptId: number, questionId: number, answerKey: string | null) =>
@@ -96,7 +110,9 @@ export function lockMessage(reason: PracticeConfig['lock_reason']): string {
     case 'verification_required':
       return 'Your student verification must be approved first.';
     case 'subscription_required':
-      return 'An active subscription is required.';
+      return 'Access to the test materials is required.';
+    case 'material_unavailable':
+      return 'A source material is unavailable.';
     default:
       return '';
   }

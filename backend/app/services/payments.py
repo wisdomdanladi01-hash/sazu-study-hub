@@ -5,7 +5,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.models.academic import AcademicLevel, AcademicSession, Course, Semester, StudentAcademicProfile
+from app.api.dependencies import get_user_capabilities
+from app.models.academic import AcademicLevel, AcademicSession, Course, Semester
 from app.models.audit import AuditEvent
 from app.models.commerce import AccessPackage, Entitlement, PackageCourse, PackageResource, Payment
 from app.models.resource import Resource
@@ -19,7 +20,14 @@ from app.services.paystack import (
     initialize_transaction,
     verify_transaction,
 )
-from app.services.resources import find_paid_entitlement
+from app.schemas.resource import ResourceOffer
+from app.services.resources import (
+    find_paid_entitlement,
+    package_covers_target,
+    resource_access,
+    resource_is_available,
+    student_level_id,
+)
 
 
 class PaymentRejected(Exception):
@@ -63,7 +71,68 @@ def get_package_target_name(db: Session, package: AccessPackage) -> str:
     elif package.package_type in ("resource", "resource_package") and package.resource_id:
         res = db.get(Resource, package.resource_id)
         return res.title if res else f"Resource {package.resource_id}"
-    return "All Resources"
+    if package.package_type == "resource_package":
+        return "One eligible document"
+    return "Target unavailable"
+
+
+def package_access_window(db: Session, package: AccessPackage, now: datetime) -> tuple[datetime, datetime] | None:
+    period = None
+    if package.package_type in ("subscription", "semester"):
+        period = db.get(Semester, package.semester_id) if package.semester_id else None
+    elif package.package_type == "session":
+        period = db.get(AcademicSession, package.academic_session_id) if package.academic_session_id else None
+    else:
+        return now, now + timedelta(days=365)
+    if period is None:
+        return None
+    start = datetime.combine(period.starts_on, time.min, tzinfo=timezone.utc)
+    end = datetime.combine(period.ends_on + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    return max(start, now), end
+
+
+def package_price(package: AccessPackage, active_subscriber: bool) -> int:
+    if active_subscriber and package.subscriber_price_minor is not None:
+        return package.subscriber_price_minor
+    return package.price_minor
+
+
+def resource_offers(db: Session, user: User, resource: Resource, *, preview: bool = False) -> list[ResourceOffer]:
+    if not preview and not resource_is_available(resource):
+        return []
+    now = datetime.now(timezone.utc)
+    level_id = resource.academic_level_id if preview else student_level_id(db, user)
+    has_discount = not preview and _user_has_any_active_subscription(db, user.id, now)
+    offers = []
+    for package in db.scalars(select(AccessPackage).where(AccessPackage.is_active.is_(True))):
+        needs_verification = resource.requires_verification or package.package_type not in ("resource", "resource_package")
+        if not _package_available(package, now) or (not preview and needs_verification and level_id is None):
+            continue
+        if not package_covers_target(db, package, level_id=level_id, resource=resource, selecting_resource=True):
+            continue
+        window = package_access_window(db, package, now)
+        if window is None:
+            continue
+        start, end = window
+        if resource.available_until is not None:
+            end = min(end, _utc(resource.available_until))
+        if end <= start:
+            continue
+        coverage = (
+            resource.title
+            if package.package_type in ("resource", "resource_package")
+            else get_package_target_name(db, package)
+        )
+        offers.append(ResourceOffer(
+            package_id=package.id,
+            name=package.name,
+            coverage=coverage,
+            amount_minor=package_price(package, has_discount),
+            currency=package.currency,
+            starts_at=start,
+            expires_at=end,
+        ))
+    return sorted(offers, key=lambda offer: (offer.amount_minor, offer.name, offer.package_id))
 
 
 def get_package_metrics(db: Session, package_id: int) -> tuple[int, int]:
@@ -93,7 +162,8 @@ def list_subscription_packages(
     results = []
     for pkg in packages:
         sem = db.get(Semester, pkg.semester_id) if pkg.semester_id else None
-        if not include_inactive and pkg.package_type in ("subscription", "semester") and sem and sem.ends_on < now.date():
+        window = package_access_window(db, pkg, now)
+        if not include_inactive and (window is None or window[0] >= window[1]):
             continue
         target_name = get_package_target_name(db, pkg)
         buyers_count, rev = get_package_metrics(db, pkg.id)
@@ -135,7 +205,10 @@ def create_subscription_package(
         if not course_id or db.get(Course, course_id) is None:
             raise PolicyError("The selected course does not exist.")
     elif package_type in ("resource", "resource_package"):
-        if not resource_id or db.get(Resource, resource_id) is None:
+        if resource_id is None:
+            if package_type != "resource_package" or not academic_level_id or db.get(AcademicLevel, academic_level_id) is None:
+                raise PolicyError("Select a document or an academic level for this pass.")
+        elif db.get(Resource, resource_id) is None:
             raise PolicyError("The selected resource does not exist.")
     else:
         raise PolicyError(f"Unsupported package type: {package_type}")
@@ -194,6 +267,14 @@ def create_subscription_package(
 def update_subscription_package(
     db: Session, admin: User, package: AccessPackage, changes: dict
 ) -> AccessPackage:
+    db.refresh(package, with_for_update=True)
+    scope_fields = ("package_type", "semester_id", "academic_session_id", "academic_level_id", "course_id", "resource_id")
+    if any(field in changes and changes[field] != getattr(package, field) for field in scope_fields):
+        existing_payment = db.scalar(select(Payment.id).where(
+            Payment.package_id == package.id, Payment.status.in_(("pending", "succeeded"))
+        ).limit(1))
+        if existing_payment is not None:
+            raise ConflictError("Create a new pass to change coverage after checkout has started.")
     effective_type = changes.get("package_type", package.package_type)
     effective_semester_id = changes.get("semester_id", package.semester_id)
     effective_session_id = changes.get("academic_session_id", package.academic_session_id)
@@ -314,18 +395,6 @@ def get_subscription_package(db: Session, package_id: int) -> AccessPackage:
     return package
 
 
-def _user_is_verified(db: Session, user_id: int) -> bool:
-    return (
-        db.scalar(
-            select(StudentAcademicProfile.id).where(
-                StudentAcademicProfile.user_id == user_id,
-                StudentAcademicProfile.verified_level_id.is_not(None),
-            )
-        )
-        is not None
-    )
-
-
 def _has_active_subscription(
     db: Session, user_id: int, semester_id: int, now: datetime
 ) -> bool:
@@ -337,7 +406,6 @@ def _has_active_subscription(
                 Subscription.semester_id == semester_id,
                 Subscription.status == "active",
                 Subscription.is_active.is_(True),
-                Subscription.starts_at <= now,
                 Subscription.ends_at > now,
             )
             .limit(1)
@@ -364,29 +432,39 @@ def _user_has_any_active_subscription(db: Session, user_id: int, now: datetime) 
 
 
 def initialize_payment(
-    db: Session, user: User, package_id: int, callback_url: str | None = None
+    db: Session,
+    user: User,
+    package_id: int,
+    callback_url: str | None = None,
+    *,
+    resource_id: int | None = None,
+    expected_amount_minor: int | None = None,
 ) -> Payment:
     package = get_subscription_package(db, package_id)
+    db.refresh(package, with_for_update=True)
     now = datetime.now(timezone.utc)
     if not _package_available(package, now):
         raise PolicyError("This subscription package is not currently available.")
 
-    is_admin = bool(user.is_superuser or (user.role_id is not None and user.role_id in (2, 9)))
+    is_admin = "manage_packages" in get_user_capabilities(user, db)
     is_micro_pass = package.package_type in ("resource", "resource_package")
-
-    # Superusers and administrators are always exempt from student verification when testing subscriptions.
-    # Single-material passes do not require full matric verification.
-    if not is_admin and not is_micro_pass and not _user_is_verified(db, user.id):
-        profile = db.scalar(
-            select(StudentAcademicProfile).where(StudentAcademicProfile.user_id == user.id)
-        )
-        if profile is None:
-            profile = StudentAcademicProfile(
-                user_id=user.id,
-                verified_level_id=package.academic_level_id or 1,
-            )
-            db.add(profile)
-            db.commit()
+    level_id = student_level_id(db, user)
+    if is_micro_pass:
+        resource_id = resource_id or package.resource_id
+        if resource_id is None:
+            raise PolicyError("Choose the document you want to unlock before starting checkout.")
+    resource = db.get(Resource, resource_id) if resource_id is not None else None
+    if resource_id is not None and (resource is None or not resource_is_available(resource, now)):
+        raise NotFoundError("This material is unavailable.")
+    if not is_admin and level_id is None and (not is_micro_pass or (resource and resource.requires_verification)):
+        raise PolicyError("Complete student verification before buying this pass.")
+    if resource is not None:
+        if not package_covers_target(
+            db, package, level_id=level_id, resource=resource, selecting_resource=True
+        ):
+            raise PolicyError("This pass does not cover the selected material.")
+        if not is_admin and resource_access(db, user, resource).allowed:
+            raise ConflictError("You already have access to this material.")
 
     target_semester_id = package.semester_id
 
@@ -460,28 +538,17 @@ def initialize_payment(
         if paid_ent is not None:
             raise ConflictError("You already have an active pass for this course.")
 
-    elif package.package_type in ("resource", "resource_package"):
-        if package.package_type == "resource" and package.resource_id is None:
-            raise PolicyError("This package has no resource assigned.")
-        if package.resource_id is not None:
-            paid_ent = find_paid_entitlement(
-                db, user, resource_id=package.resource_id, course_id=None, semester_id=None
-            )
-            if paid_ent is not None:
-                raise ConflictError("You already have an active pass for this resource.")
-
     is_active_subscriber = _user_has_any_active_subscription(db, user.id, now)
-    effective_amount_minor = (
-        package.subscriber_price_minor
-        if (is_active_subscriber and package.subscriber_price_minor is not None)
-        else package.price_minor
-    )
+    effective_amount_minor = package_price(package, is_active_subscriber)
+    if expected_amount_minor is not None and expected_amount_minor != effective_amount_minor:
+        raise ConflictError("The price changed. Refresh the pass details before starting checkout.")
 
     reference = f"LRP-{uuid4().hex}"
     payment = Payment(
         user_id=user.id,
         package_id=package.id,
         semester_id=target_semester_id,
+        resource_id=resource_id,
         provider="paystack",
         provider_reference=reference,
         idempotency_key=reference,
@@ -718,6 +785,13 @@ def verify_payment(
             return payment, None
 
         session_end = datetime.combine(session_obj.ends_on + timedelta(days=1), time.min, tzinfo=timezone.utc)
+        if session_end <= now:
+            payment.status = "succeeded"
+            payment.verified_at = now
+            payment.refund_review_status = "pending"
+            payment.failure_reason = "The academic session ended before access was activated. This payment needs reconciliation."
+            db.commit()
+            return payment, None
         semesters = list(
             db.scalars(
                 select(Semester)
@@ -820,39 +894,35 @@ def verify_payment(
             db.add(PackageCourse(package_id=package.id, course_id=course.id))
 
     elif pkg_type in ("resource", "resource_package"):
-        res = db.get(Resource, package.resource_id) if package.resource_id else None
-        res_expires = now + timedelta(days=365)
-        if res is not None:
-            db.add(
-                Entitlement(
-                    user_id=payment.user_id,
-                    payment_id=payment.id,
-                    package_id=package.id,
-                    resource_id=res.id,
-                    scope_key=f"resource:{res.id}:{payment.id}",
-                    expires_at=res_expires,
-                    status="active",
-                )
+        target_id = payment.resource_id or package.resource_id
+        resource = db.get(Resource, target_id) if target_id is not None else None
+        if resource is None or not resource_is_available(resource):
+            payment.status = "succeeded"
+            payment.verified_at = now
+            payment.refund_review_status = "pending"
+            payment.failure_reason = "The paid document is unavailable. This payment needs reconciliation."
+            db.commit()
+            return payment, None
+        if owner and find_paid_entitlement(
+            db, owner, resource_id=resource.id, course_id=None, semester_id=None
+        ):
+            payment.status = "succeeded"
+            payment.verified_at = now
+            payment.refund_review_status = "pending"
+            payment.failure_reason = "Access to this document was already granted. This payment needs reconciliation."
+            db.commit()
+            return payment, None
+        db.add(
+            Entitlement(
+                user_id=payment.user_id,
+                payment_id=payment.id,
+                package_id=package.id,
+                resource_id=resource.id,
+                scope_key=f"resource:{resource.id}:{payment.id}",
+                expires_at=now + timedelta(days=365),
+                status="active",
             )
-            pr = db.scalar(
-                select(PackageResource).where(
-                    PackageResource.package_id == package.id, PackageResource.resource_id == res.id
-                )
-            )
-            if not pr:
-                db.add(PackageResource(package_id=package.id, resource_id=res.id))
-        else:
-            # General micro-pass or single resource pass unlocked for the configured level
-            db.add(
-                Entitlement(
-                    user_id=payment.user_id,
-                    payment_id=payment.id,
-                    package_id=package.id,
-                    scope_key=f"resource_package:{package.id}:{payment.id}",
-                    expires_at=res_expires,
-                    status="active",
-                )
-            )
+        )
 
     payment.status = "succeeded"
     payment.verified_at = now
@@ -930,3 +1000,39 @@ def subscription_status_for_payment(
     if payment.status == "pending":
         return "pending"
     return None
+
+
+def payment_access(db: Session, user: User, payment: Payment) -> tuple[bool, datetime | None]:
+    if payment.status != "succeeded" or payment.refund_review_status != "not_applicable":
+        return False, None
+    now = datetime.now(timezone.utc)
+    package = db.get(AccessPackage, payment.package_id) if payment.package_id else None
+    window = package_access_window(db, package, now) if package is not None else None
+    if window and window[0] > now:
+        return False, window[0]
+    grants = db.scalars(select(Entitlement).where(
+        Entitlement.payment_id == payment.id,
+        Entitlement.user_id == user.id,
+        Entitlement.status == "active",
+        or_(Entitlement.expires_at.is_(None), Entitlement.expires_at > now),
+    ))
+    for grant in grants:
+        if package is not None and package.package_type in ("resource", "resource_package"):
+            if grant.resource_id is None and package.resource_id is None:
+                has_linked_resource = db.scalar(select(PackageResource.id).where(
+                    PackageResource.package_id == package.id
+                ).limit(1))
+                if has_linked_resource is None:
+                    continue
+        if grant.subscription_id is not None:
+            subscription = db.get(Subscription, grant.subscription_id)
+            if subscription is None or not (
+                subscription.status == "active" and subscription.is_active
+                and _utc(subscription.starts_at) <= now < _utc(subscription.ends_at)
+            ):
+                continue
+        if payment.resource_id is not None:
+            resource = db.get(Resource, payment.resource_id)
+            return bool(resource and resource_access(db, user, resource).allowed), None
+        return True, None
+    return False, None

@@ -1,440 +1,298 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, CloudDownload, CloudOff, FileText, Lock, ShieldCheck, Trash2, WifiOff } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, ChevronLeft, ChevronRight, CloudDownload, Trash2, WifiOff } from 'lucide-react';
 import { ApiError, getAccessToken } from '@/services/api';
 import { viewerService, type ViewerManifest } from '@/services/viewer';
-import {
-  lastOfflineUser,
-  offlineStore,
-  offlineSupported,
-  rememberOfflineUser,
-  type OfflineItem,
-} from '@/services/offline';
+import { lastOfflineUser, offlineStore, offlineSupported, rememberOfflineUser, type OfflineItem } from '@/services/offline';
+import { readingProgress, saveReadingProgress } from '@/services/readingProgress';
 import { Alert } from '@/components/ui/Alert';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
+import { Select } from '@/components/ui/Select';
+import { formatDateTime } from '@/utils/format';
 
-type PageLoader = (pageNumber: number) => Promise<Blob>;
+type LoadPage = (page: number) => Promise<Blob>;
+type DocumentPage = { kind: 'image' | 'text'; content: string };
+type ReaderDocument =
+  | { mode: 'online'; manifest: ViewerManifest }
+  | { mode: 'offline'; item: OfflineItem };
 
-/** High-legibility academic paper renderer for word-processing and text documents. */
-function AcademicDocumentPageView({ text, number, watermark }: { text: string; number: number; watermark?: string }) {
-  const paragraphs = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
-
-  return (
-    <div className="relative mx-auto w-full max-w-3xl bg-white shadow-card rounded-2xl border border-ink-150 p-6 sm:p-12 font-sans select-none overflow-hidden">
-      {/* Paper Header / Document Masthead */}
-      <div className="border-b border-ink-100 pb-4 mb-6 flex items-center justify-between text-xs text-ink-500">
-        <span className="inline-flex items-center gap-1.5 font-bold text-teal-800 bg-teal-50 px-2.5 py-1 rounded-md border border-teal-200/60">
-          <FileText className="h-3.5 w-3.5" /> Academic Document Reader
-        </span>
-        <span className="font-mono text-ink-400">Page {number}</span>
-      </div>
-
-      {/* Subtle security watermark across background */}
-      {watermark && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-[0.035] -rotate-12 font-mono text-xl sm:text-2xl text-ink-950 select-none">
-          {watermark} &bull; SAZU STUDY HUB
-        </div>
-      )}
-
-      {/* Formatted Content */}
-      <div className="space-y-4 text-ink-850 text-sm sm:text-base leading-relaxed">
-        {paragraphs.map((p, idx) => {
-          const isHeading =
-            p.length < 90 &&
-            (p === p.toUpperCase() ||
-              /^(CHAPTER|MODULE|SECTION|PART|TOPIC|UNIT|[0-9]+(\.[0-9]+)*)/i.test(p) ||
-              p.endsWith(':'));
-
-          if (isHeading) {
-            return (
-              <h3
-                key={idx}
-                className="font-display font-bold text-ink-950 text-base sm:text-lg mt-6 pt-2 border-t border-ink-100 first:mt-0 first:border-0"
-              >
-                {p}
-              </h3>
-            );
-          }
-
-          if (p.startsWith('- ') || p.startsWith('• ') || p.startsWith('* ')) {
-            const items = p.split('\n').filter(Boolean);
-            return (
-              <ul key={idx} className="list-disc pl-5 space-y-1.5 text-ink-800">
-                {items.map((it, itemIdx) => (
-                  <li key={itemIdx}>{it.replace(/^[-•*]\s*/, '')}</li>
-                ))}
-              </ul>
-            );
-          }
-
-          return (
-            <p key={idx} className="text-ink-800 leading-relaxed text-[0.9375rem]">
-              {p}
-            </p>
-          );
-        })}
-      </div>
-
-      {/* Page Footer */}
-      <div className="mt-8 pt-4 border-t border-ink-100 flex items-center justify-between text-[11px] text-ink-400">
-        <span>Verified Course Document &bull; SAZU Study Hub</span>
-        <span>Secure In-App Viewer</span>
-      </div>
-    </div>
-  );
-}
-
-/** One page, fetched only when it scrolls near the screen. */
-function ViewerPageView({ number, kind, load, watermark }: { number: number; kind: 'image' | 'text'; load: PageLoader; watermark?: string }) {
-  const holder = useRef<HTMLDivElement | null>(null);
-  const [url, setUrl] = useState<string | null>(null);
-  const [text, setText] = useState<string | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
+function ReaderPage({ number, kind, load, onRead, zoom, watermark }: {
+  number: number;
+  kind: 'image' | 'text';
+  load: LoadPage;
+  onRead: (page: number) => void;
+  zoom: number;
+  watermark?: string;
+}) {
+  const [content, setContent] = useState<DocumentPage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
-    const node = holder.current;
-    if (!node) return;
-    let objectUrl: string | null = null;
-    let cancelled = false;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        observer.disconnect();
-        load(number)
-          .then(async (blob) => {
-            if (cancelled) return;
-            if (kind === 'text') setText(await blob.text());
-            else {
-              objectUrl = URL.createObjectURL(blob);
-              setUrl(objectUrl);
-            }
-          })
-          .catch((cause) => {
-            if (!cancelled) setFailed(cause instanceof Error ? cause.message : 'This page could not be loaded.');
-          });
-      },
-      { rootMargin: '900px 0px' },
-    );
-    observer.observe(node);
+    let active = true;
+    let objectUrl: string | undefined;
+    setError(null);
+    setContent(null);
+    load(number)
+      .then(async (blob) => {
+        if (kind === 'text') {
+          const text = await blob.text();
+          if (active) setContent({ kind, content: text });
+        } else if (active) {
+          objectUrl = URL.createObjectURL(blob);
+          setContent({ kind, content: objectUrl });
+        }
+        if (active) onRead(number);
+      })
+      .catch((cause) => {
+        if (active) setError(cause instanceof Error ? cause.message : 'This page could not be loaded.');
+      });
     return () => {
-      cancelled = true;
-      observer.disconnect();
+      active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [number, kind, load]);
+  }, [kind, load, number, onRead, retry]);
+
+  if (error) {
+    return (
+      <Card className="space-y-3 p-5">
+        <Alert tone="error">{error}</Alert>
+        <Button variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry page {number}</Button>
+      </Card>
+    );
+  }
+  if (!content) return <Card className="p-8 text-center"><p role="status">Loading page {number}…</p></Card>;
+
+  if (content.kind === 'image') {
+    return (
+      <div className="overflow-auto rounded-xl border border-ink-200 bg-white">
+        <img src={content.content} alt={`Document page ${number}`} draggable={false}
+          style={{ width: `${zoom}%`, maxWidth: 'none' }} className="block h-auto" />
+      </div>
+    );
+  }
 
   return (
-    <div ref={holder} className="mx-auto w-full max-w-3xl min-h-[320px] rounded-lg overflow-hidden">
-      {failed ? (
-        <div className="bg-white p-6 shadow-soft rounded-lg">
-          <p className="text-sm text-red-700">{failed}</p>
-        </div>
-      ) : url ? (
-        <div className="bg-white shadow-soft rounded-lg overflow-hidden">
-          <img
-            src={url}
-            alt={`Page ${number}`}
-            draggable={false}
-            className="block w-full h-auto select-none pointer-events-none"
-          />
-        </div>
-      ) : text !== null ? (
-        <AcademicDocumentPageView text={text} number={number} watermark={watermark} />
-      ) : (
-        <div className="bg-white p-10 text-center text-xs text-ink-400 shadow-soft rounded-lg">Loading page {number}…</div>
-      )}
-    </div>
+    <article className="relative overflow-hidden whitespace-pre-wrap break-words rounded-xl border border-ink-200 bg-white p-5 leading-relaxed text-ink-900 sm:p-9"
+      style={{ fontSize: `${zoom}%` }}>
+      {watermark && <span aria-hidden="true" className="pointer-events-none absolute inset-0 grid -rotate-12 place-items-center text-ink-400/25">{watermark}</span>}
+      <div className="relative">{content.content}</div>
+    </article>
   );
 }
 
 export function ResourceViewerPage() {
   const { id = '' } = useParams();
-  const [searchParams] = useSearchParams();
-  const wantsOffline = searchParams.get('offline') === '1';
-
-  const [manifest, setManifest] = useState<ViewerManifest | null>(null);
-  const [offlineItem, setOfflineItem] = useState<OfflineItem | null>(null);
-  const [mode, setMode] = useState<'loading' | 'online' | 'offline'>('loading');
-  const [error, setError] = useState<{ message: string; status: number } | null>(null);
-  const [saving, setSaving] = useState<{ done: number; total: number } | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
+  const location = useLocation();
+  const [params] = useSearchParams();
+  const wantsOffline = params.get('offline') === '1';
   const resourceId = Number(id);
-
-  const loadOffline = useCallback(async (): Promise<OfflineItem | null> => {
-    const userId = manifest?.user_id ?? lastOfflineUser();
-    if (userId === null || !offlineSupported()) return null;
-    return offlineStore.get(userId, resourceId);
-  }, [manifest, resourceId]);
+  const staffPreview = location.state?.staffPreview === true;
+  const detailPath = `/materials/${id}${staffPreview ? '?staffPreview=1' : ''}`;
+  const [document, setDocument] = useState<ReaderDocument | null>(null);
+  const [saved, setSaved] = useState<OfflineItem | null>(null);
+  const [error, setError] = useState<{ message: string; status: number } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [saving, setSaving] = useState<{ done: number; total: number } | null>(null);
+  const [page, setPage] = useState(1);
+  const [zoom, setZoom] = useState(100);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let active = true;
-    (async () => {
-      const fallbackToOffline = async (reason: { message: string; status: number }) => {
-        const item = await loadOffline();
-        if (!active) return;
-        if (item) {
-          setOfflineItem(item);
-          setMode('offline');
-        } else {
-          setError(reason);
-        }
-      };
+    setDocument(null);
+    setSaved(null);
+    setError(null);
+    setNotice(null);
+    setZoom(100);
 
-      if (!getAccessToken() && !wantsOffline) {
-        setError({ message: 'Sign in to open this material.', status: 401 });
+    function restore(userId: number, version: string, count: number) {
+      const progress = readingProgress(userId, resourceId)[0];
+      setPage(progress?.version === version ? Math.max(1, Math.min(count, progress.page)) : 1);
+    }
+
+    async function openOffline(reason: { message: string; status: number }) {
+      const userId = lastOfflineUser();
+      const item = userId !== null && offlineSupported()
+        ? await offlineStore.get(userId, resourceId).catch(() => null)
+        : null;
+      if (!active) return;
+      if (!item) {
+        setError(reason);
         return;
       }
+      restore(item.userId, item.version, item.kinds.length);
+      setSaved(item);
+      setDocument({ mode: 'offline', item });
+    }
+
+    async function open() {
       if (wantsOffline || !navigator.onLine) {
-        await fallbackToOffline({ message: 'You are offline and this material is not saved on this device.', status: 0 });
+        await openOffline({ status: 0, message: 'This material is currently unavailable offline on this device.' });
+        return;
+      }
+      if (!getAccessToken()) {
+        setError({ status: 401, message: 'Sign in to open this material.' });
         return;
       }
       try {
-        const data = await viewerService.getManifest(id);
+        const manifest = await viewerService.getManifest(resourceId);
         if (!active) return;
-        rememberOfflineUser(data.user_id);
-        setManifest(data);
-        setMode('online');
-        const saved = await offlineStore.get(data.user_id, data.resource_id).catch(() => null);
-        if (active) setOfflineItem(saved);
+        rememberOfflineUser(manifest.user_id);
+        restore(manifest.user_id, manifest.version, manifest.page_count);
+        setDocument({ mode: 'online', manifest });
+        const item = await offlineStore.get(manifest.user_id, resourceId).catch(() => null);
+        if (active) setSaved(item);
       } catch (cause) {
         if (!active) return;
-        const status = cause instanceof ApiError ? cause.status : 0;
-        const message = cause instanceof Error ? cause.message : 'Unable to open this material.';
-        if (status === 0) await fallbackToOffline({ message, status });
-        else setError({ message, status });
+        const reason = {
+          status: cause instanceof ApiError ? cause.status : 0,
+          message: cause instanceof Error ? cause.message : 'Unable to open this material.',
+        };
+        if (reason.status === 0) await openOffline(reason);
+        else setError(reason);
       }
-    })();
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, wantsOffline]);
+    }
+    void open();
+    return () => { active = false; };
+  }, [resourceId, wantsOffline, retry]);
 
-  // Deterrents against casual saving/printing. Page images are also watermarked on the server.
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const key = event.key.toLowerCase();
-      if ((event.ctrlKey || event.metaKey) && (key === 's' || key === 'p')) event.preventDefault();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-
-  const onlineLoader = useCallback<PageLoader>((n) => viewerService.fetchPage(id, n), [id]);
-  const offlineLoader = useCallback<PageLoader>(
-    (n) => (offlineItem ? offlineStore.readPage(offlineItem, n) : Promise.reject(new Error('Not saved offline.'))),
+  const manifest = document?.mode === 'online' && document.manifest.resource_id === resourceId ? document.manifest : null;
+  const offlineItem = document?.mode === 'offline' && document.item.resourceId === resourceId ? document.item : null;
+  const current = manifest
+    ? { title: manifest.title, owner: manifest.user_id, version: manifest.version }
+    : offlineItem && { title: offlineItem.title, owner: offlineItem.userId, version: offlineItem.version };
+  const owner = current?.owner;
+  const title = current?.title;
+  const version = current?.version;
+  const kinds = manifest?.pages.map((entry) => entry.kind) ?? offlineItem?.kinds ?? [];
+  const loadOnline = useCallback<LoadPage>((number) => viewerService.fetchPage(resourceId, number), [resourceId]);
+  const loadOffline = useCallback<LoadPage>(
+    (number) => offlineItem ? offlineStore.readPage(offlineItem, number) : Promise.reject(new Error('Offline copy unavailable.')),
     [offlineItem],
   );
+  const rememberPage = useCallback((number: number) => {
+    if (owner !== undefined && title && version && !staffPreview) {
+      saveReadingProgress(owner, { resourceId, title, version, page: number });
+    }
+  }, [owner, title, version, resourceId, staffPreview]);
 
-  const saveOffline = async () => {
+  const offlineExpiry = offlineItem?.expiresAt;
+  useEffect(() => {
+    if (!offlineExpiry) return;
+    // The offline store also checks expiry before returning bytes for each page.
+    let timer: number | undefined;
+    function checkExpiry() {
+      const remaining = Date.parse(offlineExpiry!) - Date.now();
+      if (remaining > 0) {
+        timer = window.setTimeout(checkExpiry, Math.min(remaining, 2_147_483_647));
+        return;
+      }
+      setDocument(null);
+      setError({ status: 0, message: 'This offline copy expired. Reconnect to open the online version.' });
+    }
+    checkExpiry();
+    return () => window.clearTimeout(timer);
+  }, [offlineExpiry]);
+
+  async function saveOffline() {
     if (!manifest) return;
-    setNotice(null);
     setSaving({ done: 0, total: manifest.page_count });
+    setNotice(null);
     try {
-      const item = await offlineStore.save(manifest, onlineLoader, (done, total) => setSaving({ done, total }));
-      setOfflineItem(item);
-      setNotice(`Saved for offline use until ${new Date(item.expiresAt).toLocaleDateString()}.`);
+      const item = await offlineStore.save(manifest, loadOnline, (done, total) => setSaving({ done, total }));
+      setSaved(item);
+      setNotice(`Offline copy available until ${formatDateTime(item.expiresAt)}.`);
     } catch (cause) {
-      setNotice(cause instanceof Error ? cause.message : 'Could not save this material offline.');
+      setNotice(cause instanceof Error ? cause.message : 'Unable to save this material.');
     } finally {
       setSaving(null);
     }
-  };
+  }
 
-  const removeOffline = async () => {
-    if (!offlineItem) return;
-    await offlineStore.remove(offlineItem.id);
-    setOfflineItem(null);
-    setNotice('Offline copy removed from this device.');
-    if (mode === 'offline') setError({ message: 'The offline copy was removed.', status: 0 });
-  };
+  async function removeOffline() {
+    if (!saved) return;
+    try {
+      await offlineStore.remove(saved.id);
+      setSaved(null);
+      setNotice('Offline copy removed.');
+    } catch {
+      setNotice('Unable to remove the offline copy. Please try again.');
+    }
+  }
 
   if (error) {
-    const isSubscriptionNeeded = error.status === 403;
-    const isSignInNeeded = error.status === 401;
-
     return (
-      <div className="container-page py-12 max-w-xl">
-        <Card className="p-6 sm:p-8 border-ink-200 shadow-card bg-white">
-          <div className="flex items-center gap-3.5 mb-5">
-            <span className={`p-3 rounded-2xl ${isSubscriptionNeeded ? 'bg-amber-100 text-amber-900' : 'bg-teal-100 text-teal-900'}`}>
-              <Lock className="h-6 w-6" />
-            </span>
-            <div>
-              <h2 className="font-display text-xl font-bold text-ink-950">
-                {isSubscriptionNeeded
-                  ? 'Access Controlled: Subscription Required'
-                  : isSignInNeeded
-                  ? 'Sign In Required'
-                  : 'Unable to Open This Material'}
-              </h2>
-              <p className="text-xs text-ink-500 mt-0.5 font-medium">
-                {isSubscriptionNeeded ? 'Protected Academic Material & Verified Access' : 'Authentication Status'}
-              </p>
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-ink-50/80 border border-ink-150 text-sm text-ink-700 leading-relaxed mb-6">
-            {isSubscriptionNeeded ? (
-              <div className="space-y-3">
-                <p>
-                  This course document is protected for subscribed students and verified scholars. If you are enrolled in this level or course, choose an access pass below to unlock instant viewing.
-                </p>
-                <div className="text-xs text-ink-700 bg-white p-3 rounded-xl border border-ink-200 shadow-2xs space-y-1.5">
-                  <span className="font-bold text-ink-900 block">Available student passes:</span>
-                  <div className="flex items-center justify-between py-1 border-b border-ink-100">
-                    <span>Single Material Pass</span>
-                    <strong className="text-teal-700 font-mono">&#8358;300</strong>
-                  </div>
-                  <div className="flex items-center justify-between py-1 border-b border-ink-100">
-                    <span>Per Semester Pass (All Level Materials)</span>
-                    <strong className="text-teal-700 font-mono">&#8358;1,500</strong>
-                  </div>
-                  <div className="flex items-center justify-between py-1">
-                    <span>Full Session All-Access Pass</span>
-                    <strong className="text-teal-700 font-mono">&#8358;2,000</strong>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              error.message
-            )}
-          </div>
-
-          <div className="flex flex-col sm:flex-row gap-2.5">
-            {isSubscriptionNeeded && (
-              <>
-                <Link to={`/materials/${id}`} className="flex-1">
-                  <Button fullWidth leftIcon={<Lock className="h-4 w-4" />}>
-                    Unlock Material (&#8358;300)
-                  </Button>
-                </Link>
-                <Link to="/pricing" className="flex-1">
-                  <Button variant="outline" fullWidth>
-                    View All Plans
-                  </Button>
-                </Link>
-              </>
-            )}
-            {isSignInNeeded && (
-              <Link to={`/login?redirect=${encodeURIComponent(`/materials/${id}/read`)}`} className="flex-1">
-                <Button fullWidth leftIcon={<Lock className="h-4 w-4" />}>
-                  Sign in to Access
-                </Button>
-              </Link>
-            )}
-            <Link to={`/materials/${id}`} className="sm:w-auto">
-              <Button variant="ghost" fullWidth leftIcon={<ArrowLeft className="h-4 w-4" />}>
-                Details
-              </Button>
-            </Link>
-          </div>
-        </Card>
+      <div className="container-page max-w-xl space-y-4 py-10">
+        <Alert tone="error" title="Unable to open material">{error.message}</Alert>
+        <div className="flex flex-wrap items-center gap-4">
+          {error.status === 401 && (
+            <Link to={`/login?redirect=${encodeURIComponent(`/materials/${id}/read`)}`} state={location.state}
+              className="font-semibold text-teal-700">Sign in</Link>
+          )}
+          {error.status !== 401 && error.status !== 403 && (
+            <Button variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button>
+          )}
+          <Link to={wantsOffline ? '/offline' : detailPath} state={location.state} className="text-sm font-semibold text-teal-700">
+            {wantsOffline ? 'Offline library' : error.status === 403 ? 'View material access options' : 'Back to material'}
+          </Link>
+          {wantsOffline && <Link to={`/materials/${id}/read`} className="text-sm font-semibold text-teal-700">Open online</Link>}
+        </div>
       </div>
     );
   }
 
-  if (mode === 'loading') {
-    return <div className="container-page py-16 text-sm text-ink-600">Opening secure viewer…</div>;
-  }
-
-  const title = mode === 'offline' ? offlineItem?.title : manifest?.title;
-  const kinds: Array<'image' | 'text'> =
-    mode === 'offline' ? (offlineItem?.kinds ?? []) : (manifest?.pages.map((page) => page.kind) ?? []);
-  const loader = mode === 'offline' ? offlineLoader : onlineLoader;
-  const stale = mode === 'online' && offlineItem && manifest && offlineItem.version !== manifest.version;
-  const hasTextPages = kinds.includes('text');
+  if (!current) return <p role="status" className="container-page py-12 text-sm text-ink-600">Opening material…</p>;
+  const kind = kinds[page - 1];
+  const savedForCurrentMaterial = saved?.resourceId === resourceId && saved.version === version;
 
   return (
-    <div className="secure-viewer container-page py-6 sm:py-8" onContextMenu={(event) => event.preventDefault()}>
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <div className="min-w-0">
-          <Link to={`/materials/${id}`} className="inline-flex items-center gap-1 text-sm text-ink-500 hover:text-teal-700">
-            <ArrowLeft className="h-3.5 w-3.5" /> Back to details
-          </Link>
-          <h1 className="mt-1 font-display text-xl sm:text-2xl font-bold text-ink-950 truncate">{title}</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {mode === 'offline' && (
-            <Badge tone="neutral">
-              <WifiOff className="h-3 w-3" /> Offline copy
-            </Badge>
-          )}
-          {mode === 'online' && manifest?.offline_allowed && (
+    <div className="container-page max-w-4xl space-y-4 py-6 sm:py-8" onContextMenu={(event) => event.preventDefault()}>
+      <Link to={offlineItem ? '/offline' : detailPath} state={location.state} className="inline-flex items-center gap-2 text-sm font-semibold text-teal-700">
+        <ArrowLeft className="h-4 w-4" /> {offlineItem ? 'Offline library' : 'Back to material'}
+      </Link>
+      <h1 className="font-display text-2xl font-bold text-ink-950">{current.title}</h1>
+      {offlineItem && (
+        <Badge tone="neutral"><WifiOff className="h-3 w-3" /> Offline until {formatDateTime(offlineItem.expiresAt)}</Badge>
+      )}
+      {location.state?.paymentConfirmed && <Alert tone="success">Payment confirmed. Your material is open.</Alert>}
+      {notice && <Alert tone="info">{notice}</Alert>}
+      {manifest?.message && <Alert tone="warning">{manifest.message}</Alert>}
+      {manifest?.offline_allowed && offlineSupported() && !staffPreview && (
+        <div className="flex flex-wrap items-center gap-3">
+          {savedForCurrentMaterial && saved ? (
             <>
-              {offlineItem && !stale ? (
-                <Button size="sm" variant="outline" onClick={removeOffline} leftIcon={<Trash2 className="h-4 w-4" />}>
-                  Remove offline copy
-                </Button>
-              ) : (
-                <Button
-                  size="sm"
-                  onClick={saveOffline}
-                  loading={saving !== null}
-                  leftIcon={<CloudDownload className="h-4 w-4" />}
-                >
-                  {saving ? `Saving ${saving.done}/${saving.total}` : stale ? 'Update offline copy' : 'Save for offline'}
-                </Button>
-              )}
+              <span className="text-xs text-ink-600">Saved until {formatDateTime(saved.expiresAt)}</span>
+              <Button size="sm" variant="ghost" leftIcon={<Trash2 className="h-4 w-4" />} onClick={() => void removeOffline()}>Remove offline copy</Button>
             </>
-          )}
-          <Link to="/offline">
-            <Button size="sm" variant="ghost" leftIcon={<CloudOff className="h-4 w-4" />}>
-              Offline library
+          ) : (
+            <Button size="sm" variant="outline" loading={saving !== null} leftIcon={<CloudDownload className="h-4 w-4" />} onClick={() => void saveOffline()}>
+              {saving ? `Saving ${saving.done} of ${saving.total} pages` : 'Save for offline'}
             </Button>
-          </Link>
-        </div>
-      </div>
-
-      {hasTextPages && (
-        <div className="mb-4 p-3 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-xs flex items-center gap-2">
-          <FileText className="h-4 w-4 text-teal-700 shrink-0" />
-          <span>
-            <strong>Digital Document Reader:</strong> Word document (.docx) and syllabus notes are rendered in high-legibility book pages for comfortable mobile and desktop reading.
-          </span>
+          )}
+          <Link to="/offline" className="text-sm font-semibold text-teal-700">Offline library</Link>
         </div>
       )}
-
-      {notice && (
-        <Alert tone="info" className="mb-4">
-          {notice}
-        </Alert>
+      {kind && (
+        <>
+          <nav aria-label="Reader controls" className="flex flex-wrap items-center gap-2 rounded-xl border border-ink-200 bg-white p-2">
+            <Button size="sm" variant="outline" aria-label="Previous page" disabled={page <= 1}
+              onClick={() => setPage(page - 1)}><ChevronLeft className="h-4 w-4" /></Button>
+            <Select aria-label="Page number" value={page} onChange={(event) => setPage(Number(event.target.value))}>
+              {kinds.map((_, index) => <option key={index + 1} value={index + 1}>Page {index + 1} of {kinds.length}</option>)}
+            </Select>
+            <Button size="sm" variant="outline" aria-label="Next page" disabled={page >= kinds.length}
+              onClick={() => setPage(page + 1)}><ChevronRight className="h-4 w-4" /></Button>
+            <Select aria-label="Zoom" value={zoom} onChange={(event) => setZoom(Number(event.target.value))}>
+              {[100, 125, 150, 200].map((value) => <option key={value} value={value}>{value}%</option>)}
+            </Select>
+          </nav>
+          <ReaderPage key={`${document?.mode}-${resourceId}-${version}-${page}`} number={page} kind={kind}
+            load={manifest ? loadOnline : loadOffline} onRead={rememberPage} zoom={zoom} watermark={manifest?.watermark} />
+        </>
       )}
-      {manifest?.message && (
-        <Alert tone="warning" className="mb-4">
-          {manifest.message}
-        </Alert>
-      )}
-      {mode === 'offline' && offlineItem && (
-        <Alert tone="info" className="mb-4">
-          Reading from this device. Access to this copy ends on {new Date(offlineItem.expiresAt).toLocaleString()}; reconnect
-          before then to refresh it.
-        </Alert>
-      )}
-
-      {kinds.length === 0 ? (
-        <Card className="p-8 text-center text-sm text-ink-600">This file cannot be shown in the viewer.</Card>
-      ) : (
-        <div className="space-y-4 select-none">
-          {kinds.map((kind, index) => (
-            <ViewerPageView
-              key={`${mode}-${index + 1}`}
-              number={index + 1}
-              kind={kind}
-              load={loader}
-              watermark={manifest?.watermark}
-            />
-          ))}
-        </div>
-      )}
-
-      <p className="mt-6 flex items-center justify-center gap-1.5 text-xs text-ink-500">
-        <ShieldCheck className="h-3.5 w-3.5 text-teal-600" />
-        Every page is stamped with your account. Sharing this material breaches the platform terms.
-      </p>
     </div>
   );
 }

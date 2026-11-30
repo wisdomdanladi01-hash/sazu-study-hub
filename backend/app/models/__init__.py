@@ -42,6 +42,7 @@ from app.models.ai_agent import (
     StudentDiagnosticProfile,
 )
 from app.models.subscription import Subscription, SubscriptionPlan
+from app.models.study import StudyTask
 from app.models.support import StudentSupportTicket
 from app.models.user import Role, User
 
@@ -79,6 +80,7 @@ __all__ = [
     "AssessmentConfigResource",
     "AssessmentAttempt",
     "StudentSupportTicket",
+    "StudyTask",
     "StudentDiagnosticProfile",
     "AIGeneratedQuestion",
     "AIStudySchedulePlan",

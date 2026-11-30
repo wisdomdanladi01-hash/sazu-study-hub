@@ -117,7 +117,9 @@ Available endpoints are:
 - `DELETE /api/v1/admin/resources/{resource_id}` to delete it when it is not referenced by a package or entitlement.
 - `GET /api/v1/admin/resources/categories` and `POST /api/v1/admin/resources/categories` to manage the category list.
 
-Downloads honor publication dates, optional verified-student requirements, and the resource access policy. `public` bypasses subscription or entitlement checks but not a configured student-verification requirement. `entitlement_only` requires a succeeded payment with a matching active entitlement; `subscription_or_entitlement` permits that entitlement or an active subscription covering the resource semester. Payment creation and provider verification are not implemented, so paid downloads require valid payment/entitlement records from an authorized existing process.
+The reader honors publication dates, student verification, and the resource's access policy. A semester pass covers the matching semester at the student's verified level, including papers from earlier academic sessions. A session pass covers both semesters of that level. A single-document purchase records its exact resource on the payment. The access endpoint at `GET /api/v1/resources/{id}/access` returns the current student's eligibility, expiration, and matching offers at their effective price.
+
+Editors can record the original academic session and a source note for each document. Use `academic_session_id`, `semester_number`, `limit`, and `offset` to browse the archive. The `20261130_resource_workflow` migration adds source notes, payment-to-resource links, and practice snapshots. Set the trusted frontend origin in `BACKEND_CORS_ORIGINS` or set `PAYSTACK_CALLBACK_URL` to its payment return page.
 
 ## Run locally
 
@@ -158,7 +160,13 @@ Administrators build a question bank (one question at a time or by CSV) and then
 - Student: `GET /assessments`, `POST /assessments/{id}/attempts`, `GET /assessments/attempts/{id}`, `PUT /assessments/attempts/{id}/answers`, `POST /assessments/attempts/{id}/submit`, `GET /assessments/attempts/{id}/results`, `GET /assessments/attempts`.
 - Admin: `/admin/assessments/questions` (list, create, patch, delete = deactivate), `/admin/assessments/questions/import` (CSV, all-or-nothing), `/admin/assessments/configs` (list, create, patch, delete).
 
-Questions are frozen when a sitting starts and graded on the server; correct answers are never sent until the test is submitted (and not at all if the test hides answers). The server owns the clock, so refreshing or going offline does not reset it. Subscription-gated tests use the course/semester entitlement rules; a test with no semester set takes it from its source materials or the course offering.
+New sittings save the question content, answer key, and pass mark for consistent grading and review. The server owns the clock and hides correct answers during the sitting. Paid tests require coverage of each restricted source material. Link a practice test to its source documents so students can find the test from the reader's material page.
+
+## Student study plan
+
+Apply the `20261201_study_plan` migration with `alembic upgrade head`. Students can schedule their own tasks and attach accessible materials or published practice tests through `/api/v1/study/tasks`.
+
+`GET /api/v1/study/overview` uses completed practice from the last 90 days. Topic insights use the latest answer to each distinct question from attempts with answer review enabled and require at least three answered questions in a topic. Recommendations check the student's current resource and practice access. When practice history is sparse, the verified programme or department and academic level help suggest relevant courses.
 
 Apply the new migration with `alembic upgrade head` (`20261120_assessments`).
 

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { BookOpen, Clock, HelpCircle, ListChecks, Lock, Play, RotateCcw, Search, Target } from 'lucide-react';
-import { assessmentService, lockMessage, type PracticeConfig } from '@/services/assessments';
+import { assessmentService, lockMessage, type AttemptSummary, type PracticeConfig } from '@/services/assessments';
+import { formatDateTime } from '@/utils/format';
 import { useAuth } from '@/auth/AuthContext';
 import { Alert } from '@/components/ui/Alert';
 import { Badge } from '@/components/ui/Badge';
@@ -10,17 +11,22 @@ import { Card } from '@/components/ui/Card';
 
 export function PracticePage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { profile } = useAuth();
+  const { profile, isLoading: authLoading } = useAuth();
+  const resourceId = Number(searchParams.get('resource')) || undefined;
   const [query, setQuery] = useState(searchParams.get('course') ?? '');
   const [items, setItems] = useState<PracticeConfig[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [history, setHistory] = useState<AttemptSummary[]>([]);
+  const [historyError, setHistoryError] = useState(false);
 
   useEffect(() => {
+    if (authLoading) return;
     let active = true;
     setLoading(true);
     assessmentService
-      .list()
+      .list(resourceId)
       .then((data) => active && setItems(data))
       .catch((cause) => active && setError(cause instanceof Error ? cause.message : 'Unable to load practice tests.'))
       .finally(() => active && setLoading(false));
@@ -28,7 +34,20 @@ export function PracticePage() {
       active = false;
     };
     // Refetch when the signed-in student changes so lock states are accurate.
-  }, [profile?.id]);
+  }, [profile?.id, resourceId, retry, authLoading]);
+
+  const studentId = profile?.id;
+  useEffect(() => {
+    let active = true;
+    setHistory([]);
+    setHistoryError(false);
+    if (studentId && !authLoading) {
+      assessmentService.history()
+        .then((items) => { if (active) setHistory(items); })
+        .catch(() => { if (active) setHistoryError(true); });
+    }
+    return () => { active = false; };
+  }, [studentId, authLoading, retry]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -71,17 +90,28 @@ export function PracticePage() {
         <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-ink-400" />
         <input
           type="text"
+            aria-label="Search practice tests"
           value={query}
           placeholder="Search by course code or title (e.g. COS 102)"
           onChange={(event) => {
             setQuery(event.target.value);
-            if (searchParams.has('course')) setSearchParams({});
+            if (searchParams.has('course')) {
+              const next = new URLSearchParams(searchParams);
+              next.delete('course');
+              setSearchParams(next, { replace: true });
+            }
           }}
           className="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl border border-ink-200 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
         />
       </div>
 
-      {error && <Alert tone="error">{error}</Alert>}
+      {resourceId && (
+        <div className="flex flex-wrap gap-4 text-sm">
+          <Link to={`/materials/${resourceId}`} className="font-semibold text-teal-700">Back to source material</Link>
+          <Link to="/practice" onClick={() => setQuery('')} className="font-semibold text-teal-700">Show all tests</Link>
+        </div>
+      )}
+      {error && <Alert tone="error">{error}<Button size="sm" variant="outline" className="ml-3" onClick={() => setRetry((value) => value + 1)}>Retry</Button></Alert>}
 
       {loading ? (
         <p className="p-12 text-center text-sm text-ink-500">Loading practice tests…</p>
@@ -91,7 +121,7 @@ export function PracticePage() {
           <h3 className="text-base font-semibold text-ink-900">No practice tests available</h3>
           <p className="text-sm text-ink-500 mt-1 max-w-sm mx-auto">
             {items.length === 0
-              ? 'Tests appear here once your administrators publish them.'
+              ? resourceId ? 'There are no published tests linked to this material.' : 'Tests appear here once staff publish them.'
               : 'Nothing matched your search. Try a different course code.'}
           </p>
           {query && (
@@ -133,13 +163,13 @@ export function PracticePage() {
                       `${test.attempts_used} attempt${test.attempts_used === 1 ? '' : 's'}`
                     )}
                   </span>
-                  <Link to={`/practice/${test.id}`}>
+                  <Link to={`/practice/${test.id}${resourceId ? `?resource=${resourceId}` : ''}`}>
                     <Button
                       size="sm"
                       variant={test.locked ? 'outline' : 'primary'}
                       leftIcon={test.in_progress_attempt_id ? <RotateCcw className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                     >
-                      {test.in_progress_attempt_id ? 'Resume' : test.locked ? 'View' : 'Start'}
+                      {test.in_progress_attempt_id ? 'Resume' : test.locked || exhausted ? 'View' : 'Start'}
                     </Button>
                   </Link>
                 </div>
@@ -149,6 +179,30 @@ export function PracticePage() {
         </div>
       )}
 
+      {studentId && !resourceId && (
+        <Card className="space-y-3 p-5">
+          <h2 className="font-display text-lg font-bold text-ink-950">Attempt history</h2>
+          {historyError ? (
+            <Alert tone="warning">Unable to load your attempts. <button type="button" className="font-semibold underline" onClick={() => setRetry((value) => value + 1)}>Retry</button></Alert>
+          ) : history.length === 0 ? (
+            <p className="text-sm text-ink-600">Your practice attempts will appear here.</p>
+          ) : (
+            <ul className="divide-y divide-ink-100">
+              {history.map((item) => (
+                <li key={item.attempt_id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
+                  <div>
+                    <p className="font-semibold text-ink-950">{item.title}</p>
+                    <p className="text-xs text-ink-600">{formatDateTime(item.started_at)}{item.score_percent !== null && ` · ${item.score_percent}%`}</p>
+                  </div>
+                  <Link to={`/practice/${item.config_id}?attempt=${item.attempt_id}`} className="font-semibold text-teal-700">
+                    {item.score_percent === null ? 'Open attempt' : 'Review result'}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      )}
       <Card className="p-6 bg-ink-950 text-white border-ink-950 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <p className="text-sm text-ink-300 max-w-xl">
           Revise the handouts and past questions first, then test yourself here.

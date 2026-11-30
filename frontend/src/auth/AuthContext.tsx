@@ -340,11 +340,3 @@ export function useAuth() {
   if (!ctx) throw new Error('useAuth must be used inside an AuthProvider');
   return ctx;
 }
-
-export function describeAcademic(profile: StudentProfile | null): string {
-  if (!profile) return 'Not signed in';
-  const academic = profile.academic;
-  return academic.departmentId
-    ? `Department ID ${academic.departmentId}`
-    : 'Academic profile not yet submitted';
-}

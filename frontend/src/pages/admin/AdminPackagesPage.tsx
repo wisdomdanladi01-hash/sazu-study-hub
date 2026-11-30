@@ -7,11 +7,6 @@ import {
   CheckCircle2,
   Edit2,
   Trash2,
-  GraduationCap,
-  Calendar,
-  Layers,
-  FileText,
-  BookOpen,
 } from 'lucide-react';
 import {
   adminService,
@@ -129,6 +124,12 @@ export function AdminPackagesPage() {
     setModalOpen(true);
   };
 
+  const editingType = editingPackage?.package_type === 'subscription' ? 'semester' : editingPackage?.package_type;
+  const editingSameType = editingType === packageType;
+  const isSingleResource = packageType === 'resource'
+    || (packageType === 'resource_package' && editingSameType && Boolean(editingPackage?.resource_id));
+  const needsLevel = packageType === 'level' || (packageType === 'resource_package' && !isSingleResource);
+
   const handleOpenEdit = (pkg: AdminSubscriptionPackage) => {
     setEditingPackage(pkg);
     setPackageName(pkg.name);
@@ -205,7 +206,7 @@ export function AdminPackagesPage() {
       setFormError('Please select a target academic session.');
       return;
     }
-    if (packageType === 'level' && !packageLevelId) {
+    if (needsLevel && !packageLevelId) {
       setFormError('Please select a target academic level.');
       return;
     }
@@ -213,25 +214,28 @@ export function AdminPackagesPage() {
       setFormError('Please select a target course.');
       return;
     }
-    if (packageType === 'resource' && !packageResourceId) {
+    if (isSingleResource && !packageResourceId) {
       setFormError('Please select a target resource.');
       return;
     }
 
     setSubmitting(true);
+    const scope = {
+      package_type: editingSameType ? editingPackage?.package_type ?? packageType : packageType,
+      semester_id: packageType === 'semester' ? Number(packageSemesterId) : editingSameType ? editingPackage?.semester_id ?? null : null,
+      academic_session_id: packageType === 'session' ? Number(packageSessionId) : editingSameType ? editingPackage?.academic_session_id ?? null : null,
+      academic_level_id: needsLevel ? Number(packageLevelId) : editingSameType ? editingPackage?.academic_level_id ?? null : null,
+      course_id: packageType === 'course' ? Number(packageCourseId) : editingSameType ? editingPackage?.course_id ?? null : null,
+      resource_id: isSingleResource ? Number(packageResourceId) : null,
+    };
     try {
       if (editingPackage) {
         await adminService.updatePackage(editingPackage.id, {
           name: packageName.trim(),
           description: packageDesc.trim() || null,
-          package_type: packageType,
+          ...scope,
           price_minor: priceMinor,
           subscriber_price_minor: subscriberPriceMinor,
-          semester_id: packageType === 'semester' ? Number(packageSemesterId) : null,
-          academic_session_id: packageType === 'session' ? Number(packageSessionId) : null,
-          academic_level_id: packageType === 'level' ? Number(packageLevelId) : null,
-          course_id: packageType === 'course' ? Number(packageCourseId) : null,
-          resource_id: packageType === 'resource' ? Number(packageResourceId) : null,
           is_active: isActive,
         });
         setSuccessMessage(`Package "${packageName}" updated successfully.`);
@@ -239,15 +243,10 @@ export function AdminPackagesPage() {
         await adminService.createPackage({
           name: packageName.trim(),
           description: packageDesc.trim() || null,
-          package_type: packageType,
+          ...scope,
           price_minor: priceMinor,
           subscriber_price_minor: subscriberPriceMinor,
           currency: 'NGN',
-          semester_id: packageType === 'semester' ? Number(packageSemesterId) : null,
-          academic_session_id: packageType === 'session' ? Number(packageSessionId) : null,
-          academic_level_id: packageType === 'level' ? Number(packageLevelId) : null,
-          course_id: packageType === 'course' ? Number(packageCourseId) : null,
-          resource_id: packageType === 'resource' ? Number(packageResourceId) : null,
           available_from: availableFrom ? new Date(availableFrom).toISOString() : null,
           available_until: availableUntil ? new Date(availableUntil).toISOString() : null,
           is_active: isActive,
@@ -557,6 +556,7 @@ export function AdminPackagesPage() {
                 <option value="level">Level Pass (Cross-Level / Study Ahead)</option>
                 <option value="course">Course Pass (Single Course Pass)</option>
                 <option value="resource">Single Resource Pass</option>
+                <option value="resource_package">One Document from a Level</option>
               </Select>
             </div>
 
@@ -636,10 +636,10 @@ export function AdminPackagesPage() {
             </div>
           )}
 
-          {packageType === 'level' && (
+          {needsLevel && (
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-ink-600 mb-1">
-                Target Academic Level (All Level Resources)
+                {packageType === 'level' ? 'Target academic level' : 'Level for document selection'}
               </label>
               <Select
                 value={packageLevelId}
@@ -674,7 +674,7 @@ export function AdminPackagesPage() {
             </div>
           )}
 
-          {packageType === 'resource' && (
+          {isSingleResource && (
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-ink-600 mb-1">
                 Target Resource

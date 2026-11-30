@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { BrandMark } from '@/components/BrandMark';
 import { Button } from '@/components/ui/Button';
 import { useAuth } from '@/auth/AuthContext';
@@ -18,17 +18,25 @@ import {
   Shield,
 } from 'lucide-react';
 
-const NAV = [
-  { to: '/', label: 'Home', end: true },
-  { to: '/materials', label: 'Learning Materials' },
+type NavigationItem = { to: string; label: string; end?: boolean };
+
+const NAV: NavigationItem[] = [
+  { to: '/materials', label: 'Materials' },
   { to: '/courses', label: 'Courses' },
-  { to: '/practice', label: 'Practice Tests' },
-  { to: '/how-it-works', label: 'How It Works' },
-  { to: '/pricing', label: 'Pricing' },
+  { to: '/practice', label: 'Practice' },
+  { to: '/pricing', label: 'Passes' },
+  { to: '/about', label: 'About' },
+];
+
+const STUDENT_NAV: NavigationItem[] = [
+  { to: '/dashboard', label: 'Dashboard', end: true },
+  { to: '/materials', label: 'Materials' },
+  { to: '/practice', label: 'Practice' },
 ];
 
 export function Header() {
   const { isAuthenticated, isAdmin, signOut } = useAuth();
+  const links = isAuthenticated ? [...STUDENT_NAV, { to: '/about', label: 'About', end: true }] : NAV;
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
 
@@ -46,7 +54,7 @@ export function Header() {
           <BrandMark />
 
           <nav className="hidden lg:flex items-center gap-1" aria-label="Primary">
-            {NAV.map((item) => (
+            {links.map((item) => (
               <NavLink
                 key={item.to}
                 to={item.to}
@@ -77,11 +85,6 @@ export function Header() {
                     </Button>
                   </Link>
                 )}
-                <Link to="/dashboard">
-                  <Button variant="outline" size="sm" leftIcon={<LayoutDashboard className="h-4 w-4" />}>
-                    Dashboard
-                  </Button>
-                </Link>
                 <Button variant="ghost" size="sm" onClick={handleSignOut} leftIcon={<LogOut className="h-4 w-4" />}>
                   Sign out
                 </Button>
@@ -117,7 +120,7 @@ export function Header() {
       {open && (
         <div className="lg:hidden border-t border-ink-100 bg-white animate-fade-in">
           <div className="container-page py-4 space-y-1">
-            {NAV.map((item) => (
+            {links.map((item) => (
               <NavLink
                 key={item.to}
                 to={item.to}
@@ -148,11 +151,6 @@ export function Header() {
                       </Button>
                     </Link>
                   )}
-                  <Link to="/dashboard" onClick={close}>
-                    <Button fullWidth variant="outline" leftIcon={<LayoutDashboard className="h-4 w-4" />}>
-                      Dashboard
-                    </Button>
-                  </Link>
                   <Button fullWidth variant="ghost" onClick={handleSignOut} leftIcon={<LogOut className="h-4 w-4" />}>
                     Sign out
                   </Button>
@@ -183,9 +181,32 @@ function NavIcon({ to }: { to: string }) {
   const cls = 'h-4 w-4 text-ink-400';
   if (to === '/') return <BookOpen className={cls} />;
   if (to === '/materials') return <BookOpen className={cls} />;
+  if (to === '/dashboard') return <LayoutDashboard className={cls} />;
   if (to === '/courses') return <GraduationCap className={cls} />;
   if (to === '/practice') return <ListChecks className={cls} />;
-  if (to === '/how-it-works') return <Info className={cls} />;
+  if (to === '/about') return <Info className={cls} />;
   if (to === '/pricing') return <Tag className={cls} />;
   return <BookOpen className={cls} />;
+}
+
+export function StudentBottomNav() {
+  const { isAuthenticated } = useAuth();
+  const { pathname } = useLocation();
+  const studyPage = pathname === '/dashboard' || pathname === '/practice' || /^\/materials(?:\/[^/]+)?$/.test(pathname);
+  if (!isAuthenticated || !studyPage) return null;
+  return (
+    <>
+      <div aria-hidden="true" className="h-[calc(4rem+env(safe-area-inset-bottom))] lg:hidden" />
+      <nav aria-label="Study navigation"
+        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-3 gap-1 border-t border-ink-200 bg-white px-3 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-md lg:hidden">
+        {STUDENT_NAV.map((item) => (
+          <NavLink key={item.to} to={item.to} end={item.end}
+            className={({ isActive }) => `flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-lg text-xs font-semibold ${isActive ? 'bg-teal-50 text-teal-900' : 'text-ink-700'}`}>
+            <NavIcon to={item.to} />
+            {item.label}
+          </NavLink>
+        ))}
+      </nav>
+    </>
+  );
 }

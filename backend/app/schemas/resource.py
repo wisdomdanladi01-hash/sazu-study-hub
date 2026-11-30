@@ -28,6 +28,7 @@ class ResourceResponse(BaseModel):
     id: int
     title: str
     description: str | None
+    source_note: str | None = None
     file_name: str
     storage_path: str
     storage_provider: str = "local_private"
@@ -73,6 +74,7 @@ class ResourceUpdate(BaseModel):
 
     title: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=10_000)
+    source_note: str | None = Field(default=None, max_length=1000)
     category_id: int | None = Field(default=None, gt=0)
     course_id: int | None = Field(default=None, gt=0)
     course_offering_id: int | None = Field(default=None, gt=0)
@@ -134,6 +136,23 @@ class ResourceCategoryResponse(BaseModel):
 class ViewerPage(BaseModel):
     number: int
     kind: Literal["image", "text"]
+
+
+class ResourceOffer(BaseModel):
+    package_id: int
+    name: str
+    coverage: str
+    amount_minor: int
+    currency: str
+    starts_at: datetime
+    expires_at: datetime
+
+
+class ResourceAccessResponse(BaseModel):
+    allowed: bool
+    reason: str | None = None
+    expires_at: datetime | None = None
+    offers: list[ResourceOffer] = Field(default_factory=list)
 
 
 class ViewerManifest(BaseModel):

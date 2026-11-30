@@ -213,6 +213,8 @@ class ReviewItem(BaseModel):
     correct_key: str | None
     is_correct: bool
     explanation: str | None = None
+    topic: str | None = None
+    resource_id: int | None = None
 
 
 class AttemptResult(BaseModel):
@@ -238,5 +240,6 @@ class AttemptSummary(BaseModel):
     title: str
     status: str
     started_at: datetime
+    expires_at: datetime
     score_percent: float | None
     passed: bool | None

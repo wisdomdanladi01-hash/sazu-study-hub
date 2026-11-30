@@ -59,7 +59,7 @@ class Settings(BaseSettings):
         return v
 
     jwt_secret_key: str = Field(
-        default="sazu-study-hub-production-jwt-fallback-key-2026-min-32-bytes",
+        default="",
         validation_alias=AliasChoices("JWT_SECRET_KEY", "sazu_JWT_SECRET_KEY"),
     )
     access_token_expire_minutes: int = Field(default=20, alias="ACCESS_TOKEN_EXPIRE_MINUTES")

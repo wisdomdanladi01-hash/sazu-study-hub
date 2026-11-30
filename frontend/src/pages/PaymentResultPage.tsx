@@ -1,100 +1,106 @@
 import { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/auth/AuthContext';
+import { ApiError } from '@/services/api';
 import { paymentService, type PaymentVerification } from '@/services/payments';
-import { Card } from '@/components/ui/Card';
-import { Button } from '@/components/ui/Button';
 import { Alert } from '@/components/ui/Alert';
-import { Badge } from '@/components/ui/Badge';
-import { CheckCircle2, XCircle, Clock, ArrowRight, BookOpen } from 'lucide-react';
+import { Button } from '@/components/ui/Button';
+import { Card } from '@/components/ui/Card';
+import { formatDateTime, formatPrice } from '@/utils/format';
 
 export function PaymentResultPage() {
   const [params] = useSearchParams();
+  const reference = params.get('reference') ?? params.get('trxref');
   const { profile, isLoading: isAuthLoading, refreshProfile } = useAuth();
-  const reference = params.get('reference') ?? params.get('trxref') ?? params.get('ref') ?? '';
+  const userId = profile?.id;
+  const navigate = useNavigate();
   const [result, setResult] = useState<PaymentVerification | null>(null);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
-    if (!reference) {
-      setLoading(false);
-      setError('The payment provider did not return a transaction reference.');
-      return;
-    }
-
+    if (!reference || !userId || isAuthLoading) return;
     let active = true;
+    setResult(null);
+    setError(null);
+    setAuthRequired(false);
     setLoading(true);
-
     paymentService.verifyPayment(reference)
-      .then(async (verification) => {
+      .then((verification) => {
         if (!active) return;
         setResult(verification);
-        await refreshProfile();
+        if (verification.access_granted) {
+          const resourceId = verification.payment.resource_id;
+          if (resourceId) {
+            navigate(`/materials/${resourceId}/read`, { replace: true, state: { paymentConfirmed: true } });
+          }
+          void refreshProfile().catch(() => {});
+        }
       })
-      .catch((cause: unknown) => {
-        if (active) setError(cause instanceof Error ? cause.message : 'Unable to verify this payment.');
+      .catch((cause) => {
+        if (!active) return;
+        setAuthRequired(cause instanceof ApiError && cause.status === 401);
+        setError(cause instanceof Error ? cause.message : 'Unable to verify this payment.');
       })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
+      .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [reference, refreshProfile]);
+  }, [reference, userId, isAuthLoading, retry, navigate, refreshProfile]);
 
-  const status = result?.status ?? '';
-  const isOk = status === 'succeeded';
-  const isPending = status === 'pending';
-  const isStillChecking = loading || isAuthLoading;
+  const status = result?.payment.status;
+  const authNeeded = !isAuthLoading && (!userId || authRequired);
+  const pending = status === 'pending';
+  const paid = status === 'succeeded';
+  const granted = result?.access_granted;
+  const needsReview = paid && result?.payment.refund_review_status === 'pending';
+  const checking = isAuthLoading || (Boolean(reference && userId) && loading);
+  const backPath = result?.payment.resource_id ? `/materials/${result.payment.resource_id}` : '/materials';
+  const title = !reference ? 'Payment reference missing'
+    : authNeeded ? 'Sign in to check your payment'
+    : checking ? 'Checking payment'
+    : granted ? 'Payment confirmed. Access is active'
+    : needsReview ? 'Payment confirmed. Access under review'
+    : paid ? 'Payment confirmed'
+    : pending ? 'Payment is pending'
+    : 'Payment could not be confirmed';
 
   return (
-    <div className="container-page py-12 max-w-lg">
-      <Card className="p-7 sm:p-9 text-center">
-        {isStillChecking ? (
+    <div className="container-page max-w-lg py-12">
+      <Card className="space-y-4 p-6 sm:p-8">
+        <h1 className="font-display text-2xl font-bold text-ink-950" aria-live="polite">{title}</h1>
+        {!reference && <p className="text-sm text-ink-600">Open payment history to check your transaction.</p>}
+        {reference && authNeeded && (
+          <Link className="inline-block font-semibold text-teal-700"
+            to={`/login?redirect=${encodeURIComponent(`/payment/return?reference=${encodeURIComponent(reference)}`)}`}>
+            Sign in with the account you paid with
+          </Link>
+        )}
+        {reference && !authNeeded && error && <Alert tone="error">{error}</Alert>}
+        {result && (
           <>
-            <div className="mx-auto mb-4 inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-teal-100 text-teal-700 animate-pulse">
-              <Clock className="h-7 w-7" />
-            </div>
-            <h1 className="font-display text-2xl font-bold text-ink-950">Verifying payment with Paystack</h1>
-            <p className="mt-2 text-sm text-ink-600">Please wait a moment while the Study Hub confirms your transaction and activates your learning entitlements.</p>
-          </>
-        ) : !profile && !isOk ? (
-          <>
-            <Alert tone="info" title="Sign in to complete payment activation"><p className="text-sm">Sign in with the account used to start this payment to access your materials.</p></Alert>
-            <Link to={`/login?redirect=${encodeURIComponent(`/payment/return?reference=${reference}`)}`}><Button className="mt-5">Sign in</Button></Link>
-          </>
-        ) : (
-          <>
-            <div className={`mx-auto mb-4 inline-flex h-14 w-14 items-center justify-center rounded-2xl ${isOk ? 'bg-green-100 text-green-700' : isPending ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'
-              }`}>
-              {isOk ? <CheckCircle2 className="h-7 w-7" /> : isPending ? <Clock className="h-7 w-7" /> : <XCircle className="h-7 w-7" />}
-            </div>
-            <Badge tone={isOk ? 'green' : isPending ? 'amber' : 'red'} className="mb-2">
-              {isOk ? 'Payment confirmed' : isPending ? 'Payment pending' : 'Payment not confirmed'}
-            </Badge>
-            <h1 className="font-display text-2xl font-bold text-ink-950">
-              {isOk ? 'Subscription updated' : isPending ? 'Payment is pending' : 'Payment could not be confirmed'}
-            </h1>
-            <p className="mt-2 text-sm text-ink-600">
-              {error ?? result?.message ?? 'The payment status could not be determined.'}
-            </p>
-            {reference && <p className="mt-3 text-xs text-ink-500">Reference: <span className="font-mono">{reference}</span></p>}
-            {error && <Alert tone="warning" className="mt-5 text-left">{error}</Alert>}
-            <div className="mt-6 flex flex-col sm:flex-row gap-3 justify-center">
-              {isOk ? (
-                <>
-                  <Link to="/dashboard"><Button leftIcon={<ArrowRight className="h-4 w-4" />}>Go to dashboard</Button></Link>
-                  <Link to="/materials"><Button variant="outline" leftIcon={<BookOpen className="h-4 w-4" />}>Browse materials</Button></Link>
-                </>
-              ) : (
-                <>
-                  <Link to="/pricing"><Button>View packages</Button></Link>
-                  <Link to="/payments"><Button variant="outline">Payment history</Button></Link>
-                </>
-              )}
-            </div>
+            <p className="text-sm text-ink-700">Amount · {formatPrice(result.payment.amount_minor, result.payment.currency)}</p>
+            {result.access_starts_at && (
+              <p className="text-sm text-ink-600">Access starts {formatDateTime(result.access_starts_at)}.</p>
+            )}
+            {needsReview && (
+              <Alert tone="warning">Keep this reference for support. {result.payment.failure_reason}</Alert>
+            )}
+            {paid && !granted && !needsReview && !result.access_starts_at && (
+              <p className="text-sm text-ink-600">Access is currently unavailable for this payment. Check your payment history for details.</p>
+            )}
           </>
         )}
+        {reference && <p className="break-all text-xs text-ink-500">Reference · {reference}</p>}
+        <div className="flex flex-wrap items-center gap-4">
+          {!authNeeded && !checking && reference && (pending || error) && (
+            <Button variant="outline" onClick={() => setRetry((value) => value + 1)}>Check again</Button>
+          )}
+          <Link to={backPath} className="text-sm font-semibold text-teal-700">
+            {result?.payment.resource_id ? 'Back to material' : 'Browse materials'}
+          </Link>
+          <Link to="/payments" className="text-sm font-semibold text-teal-700">Payment history</Link>
+        </div>
       </Card>
     </div>
   );

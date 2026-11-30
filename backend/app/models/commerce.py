@@ -94,6 +94,9 @@ class Payment(Base):
         ForeignKey("subscriptions.id"), nullable=True, unique=True
     )
     package_id: Mapped[int | None] = mapped_column(ForeignKey("access_packages.id"), nullable=True)
+    resource_id: Mapped[int | None] = mapped_column(
+        ForeignKey("resources.id", ondelete="SET NULL"), nullable=True
+    )
     provider: Mapped[str] = mapped_column(String(50), nullable=False)
     provider_reference: Mapped[str | None] = mapped_column(String(200), unique=True, nullable=True)
     semester_id: Mapped[int | None] = mapped_column(
