@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, BookOpen, ListChecks, Lock } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpen, ListChecks, Lock } from 'lucide-react';
 import { useAuth } from '@/auth/AuthContext';
 import { catalogService, type CatalogResource, type ResourceAccess, type ResourceOffer } from '@/services/catalog';
 import { assessmentService, type PracticeConfig } from '@/services/assessments';
@@ -12,6 +12,7 @@ import { Alert } from '@/components/ui/Alert';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
+import { PassTerms } from '@/components/PassTerms';
 import { ResourceCard } from '@/components/ResourceCard';
 import { StudyPlanLink } from '@/components/StudyPlanner';
 import { formatDateTime, formatPrice } from '@/utils/format';
@@ -188,24 +189,28 @@ export function ResourceDetailPage() {
               <Link to="/onboarding" className="block text-sm font-semibold text-teal-700">Complete student verification</Link>
             )}
             {checkoutError && <Alert tone="error">{checkoutError}</Alert>}
-            {access.offers.map((offer) => (
-              <div key={offer.package_id} className="space-y-2 rounded-xl border border-ink-200 p-3">
-                <p className="text-sm font-semibold text-ink-950">{offer.name}</p>
-                <p className="text-xs text-ink-600">{offer.coverage}</p>
-                {Date.parse(offer.starts_at) > Date.now() + 60_000 && (
-                  <p className="text-xs text-ink-600">Starts {formatDateTime(offer.starts_at)}</p>
-                )}
-                <p className="text-xs text-ink-600">Ends {formatDateTime(offer.expires_at)}</p>
-                {staffPreview ? (
-                  <p className="text-sm font-semibold">{formatPrice(offer.amount_minor, offer.currency)}</p>
-                ) : (
-                  <Button fullWidth size="sm" loading={checkout === offer.package_id} disabled={checkout !== null}
-                    onClick={() => void unlock(offer)}>
-                    Unlock · {formatPrice(offer.amount_minor, offer.currency)}
-                  </Button>
-                )}
+            {access.offers.length > 0 && (
+              <div className="space-y-3" role="group" aria-label="Passes that cover this material">
+                {access.offers.map((offer) => (
+                  <article key={offer.package_id} className="overflow-hidden rounded-2xl border border-ink-200">
+                    <header className="border-b border-ink-100 bg-teal-50/75 px-4 py-3">
+                      <h3 id={`material-pass-${offer.package_id}`} className="break-words font-display text-sm font-bold text-ink-950">{offer.name}</h3>
+                      <p className="mt-1 font-display text-2xl font-extrabold tracking-tight text-ink-950">{formatPrice(offer.amount_minor, offer.currency)}</p>
+                    </header>
+                    <div className="px-4 pb-4 pt-1">
+                      <PassTerms coverage={offer.coverage} startsAt={offer.starts_at} endsAt={offer.expires_at} />
+                      {!staffPreview && (
+                        <Button fullWidth type="button" size="sm" className="mt-3" loading={checkout === offer.package_id} disabled={checkout !== null}
+                          aria-describedby={`material-pass-${offer.package_id}`}
+                          rightIcon={<ArrowRight className="h-4 w-4" aria-hidden="true" />} onClick={() => void unlock(offer)}>
+                          Continue to checkout
+                        </Button>
+                      )}
+                    </div>
+                  </article>
+                ))}
               </div>
-            ))}
+            )}
             {checkoutError && <Button variant="ghost" size="sm" onClick={() => {
               setCheckoutError(null);
               setRetry((value) => value + 1);
