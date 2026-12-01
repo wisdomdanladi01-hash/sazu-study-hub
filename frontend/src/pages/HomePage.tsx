@@ -1,10 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, BookOpen, CalendarDays, ChevronLeft, ChevronRight, FileText, ListChecks, Pause, Play, Search } from 'lucide-react';
+import { ArrowRight, BookOpen, CalendarDays, ChevronLeft, ChevronRight, CreditCard, FileQuestion, FileText, GraduationCap, ListChecks, Pause, Play, Search } from 'lucide-react';
 import { useAuth } from '@/auth/AuthContext';
 import { ResourceCard } from '@/components/ResourceCard';
 import { Button } from '@/components/ui/Button';
+import { Card } from '@/components/ui/Card';
 import { catalogService, type CatalogResource } from '@/services/catalog';
+import { paymentService, type SubscriptionPackage } from '@/services/payments';
+import type { AcademicCatalogue } from '@/types';
+import { formatPrice, resourceTypeLabel } from '@/utils/format';
+
+const materialTypeIcons = [FileText, BookOpen, FileQuestion, ListChecks];
 
 function LiveCatalogue({ items, loading }: { items: CatalogResource[]; loading: boolean }) {
   const [index, setIndex] = useState(0);
@@ -94,22 +100,37 @@ export function HomePage() {
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const [materials, setMaterials] = useState<CatalogResource[] | null>(null);
-  const [catalogueError, setCatalogueError] = useState(false);
+  const [materialsError, setMaterialsError] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [academic, setAcademic] = useState<AcademicCatalogue | null>();
+  const [semesterPass, setSemesterPass] = useState<SubscriptionPackage | null>(null);
 
   useEffect(() => {
     let active = true;
-    setCatalogueError(false);
+    setMaterialsError(false);
     catalogService.queryResources({ sort: 'newest', pageSize: 9 })
       .then((page) => { if (active) setMaterials(page.items); })
       .catch(() => {
         if (active) {
           setMaterials([]);
-          setCatalogueError(true);
+          setMaterialsError(true);
         }
       });
     return () => { active = false; };
   }, [retry]);
+
+  useEffect(() => {
+    let active = true;
+    catalogService.getAcademicCatalogue()
+      .then((data) => { if (active) setAcademic(data); })
+      .catch(() => { if (active) setAcademic(null); });
+    paymentService.listPackages()
+      .then((packages) => {
+        if (active) setSemesterPass(packages.find((item) => item.is_active && item.package_type === 'semester') ?? null);
+      })
+      .catch(() => { if (active) setSemesterPass(null); });
+    return () => { active = false; };
+  }, []);
 
   const dashboardPath = isAuthenticated ? '/dashboard' : '/login?redirect=%2Fdashboard';
   function search(event: FormEvent) {
@@ -149,13 +170,13 @@ export function HomePage() {
         </div>
       </section>
 
-      <section aria-label="Study tools" className="container-page grid gap-3 py-7 sm:grid-cols-3 sm:py-9">
+      <section aria-label="Study tools" className="container-page grid gap-4 py-8 sm:grid-cols-3 sm:py-10">
         {[
           { icon: BookOpen, title: 'Materials', text: 'Find a handout or past paper by its original academic session.', link: '/materials' },
-          { icon: ListChecks, title: 'Practice', text: 'Take timed tests and use the explanations to review what you missed.', link: '/practice' },
-          { icon: CalendarDays, title: 'Study plan', text: 'Schedule revision and get suggestions based on your practice results.', link: dashboardPath },
+          { icon: ListChecks, title: 'Practice tests', text: 'Take timed tests, check your scores and review explanations when available.', link: '/practice' },
+          { icon: CalendarDays, title: 'Study plan', text: 'See which topics to revisit and schedule time for the materials and tests you need.', link: dashboardPath },
         ].map(({ icon: Icon, title, text, link }) => (
-          <Link key={title} to={link} className="group rounded-2xl border border-ink-200 bg-white p-4 hover:border-teal-300 sm:p-5">
+          <Link key={title} to={link} className="group rounded-2xl border border-ink-200 bg-white p-4 shadow-soft transition-colors hover:border-teal-300 focus-visible:outline-teal-600 sm:p-5">
             <div className="flex items-start justify-between gap-3">
               <span className="grid h-9 w-9 place-items-center rounded-xl bg-teal-50 text-teal-800"><Icon className="h-4 w-4" /></span>
               <ArrowRight className="mt-1 h-4 w-4 text-teal-800 transition-transform group-hover:translate-x-1 motion-reduce:transform-none" />
@@ -166,15 +187,63 @@ export function HomePage() {
         ))}
       </section>
 
-      <section aria-labelledby="recent-materials" className="container-page pb-10 sm:pb-14">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <h2 id="recent-materials" className="font-display text-xl font-bold text-ink-950 sm:text-2xl">Recently published</h2>
+      <section aria-labelledby="academic-categories" className="border-y border-ink-100 bg-[#f5f7f2]">
+        <div className="container-page py-9 sm:py-12">
+          <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 id="academic-categories" className="font-display text-2xl font-bold tracking-tight text-ink-950 sm:text-3xl">Browse by academic category</h2>
+              <p className="mt-1.5 text-sm text-ink-600">Choose your department or go straight to a type of material.</p>
+            </div>
+            <Link to="/courses" className="inline-flex items-center gap-1 text-sm font-semibold text-teal-800 hover:underline">Course catalogue <ArrowRight className="h-4 w-4" /></Link>
+          </div>
+          {academic === undefined && <p role="status" className="text-sm text-ink-600">Loading academic categories…</p>}
+          {academic === null && <p className="text-sm text-ink-600">Academic categories are temporarily unavailable.</p>}
+          {academic && (
+            <>
+              {academic.departments.length === 0 && <p className="text-sm text-ink-600">Departments will appear when they are added to the catalogue.</p>}
+              {academic.departments.length > 0 && (
+                <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+                  {academic.departments.slice(0, 6).map((department) => (
+                    <li key={department.id}>
+                      <Link to={`/materials?department=${department.id}`} className="group block h-full rounded-2xl focus-visible:outline-teal-600">
+                        <Card className="h-full p-4 transition-colors group-hover:border-teal-300">
+                          <span className="mb-3 grid h-9 w-9 place-items-center rounded-lg bg-ink-950 text-teal-200"><GraduationCap className="h-5 w-5" aria-hidden="true" /></span>
+                          <p className="break-words text-sm font-semibold leading-snug text-ink-950">{department.name}</p>
+                        </Card>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {academic.resource_types.length > 0 && (
+                <ul aria-label="Material types" className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  {academic.resource_types.slice(0, 4).map((type, index) => {
+                    const Icon = materialTypeIcons[index];
+                    return (
+                      <li key={type.id}>
+                        <Link to={`/materials?type=${encodeURIComponent(type.name)}`} className="group flex h-full items-center gap-3 rounded-xl border border-ink-200 bg-white px-3 py-2.5 text-sm font-semibold text-ink-900 transition-colors hover:border-teal-300 focus-visible:outline-teal-600">
+                          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-teal-50 text-teal-800"><Icon className="h-4 w-4" aria-hidden="true" /></span>
+                          {resourceTypeLabel(type.name)}
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+      </section>
+
+      <section aria-labelledby="recent-materials" className="container-page py-9 sm:py-12">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+          <h2 id="recent-materials" className="font-display text-2xl font-bold tracking-tight text-ink-950 sm:text-3xl">Featured learning materials</h2>
           <Link to="/materials" className="inline-flex items-center gap-1 text-sm font-semibold text-teal-800 hover:underline">All materials <ArrowRight className="h-4 w-4" /></Link>
         </div>
         {materials === null && <p role="status" className="rounded-xl border border-ink-100 bg-white p-5 text-sm text-ink-600">Loading materials…</p>}
         {materials?.length === 0 && (
           <div className="rounded-xl border border-dashed border-ink-200 bg-white p-5 text-sm text-ink-600">
-            {catalogueError ? (
+            {materialsError ? (
               <>The catalogue is temporarily unavailable. <button type="button" className="font-semibold text-teal-800 underline" onClick={() => {
                 setMaterials(null);
                 setRetry((value) => value + 1);
@@ -187,6 +256,34 @@ export function HomePage() {
             {materials.slice(0, 6).map((item) => <ResourceCard key={item.id} course={item.course} resource={item} />)}
           </div>
         )}
+      </section>
+
+      <section aria-labelledby="study-passes" className="container-page pb-10 sm:pb-14">
+        <Card className="grid overflow-hidden lg:grid-cols-[1.15fr_0.85fr]">
+          <div className="p-5 sm:p-8">
+            <CreditCard className="mb-3 h-6 w-6 text-teal-800" aria-hidden="true" />
+            <h2 id="study-passes" className="font-display text-2xl font-bold tracking-tight text-ink-950 sm:text-3xl">Find the right study pass</h2>
+            <p className="mt-3 max-w-xl text-sm leading-relaxed text-ink-700 sm:text-base">Check which courses, sessions and materials a pass covers. The material page shows the access options that apply to that document.</p>
+            <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2">
+              <Link to="/pricing" className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800">Compare passes <ArrowRight className="h-4 w-4" /></Link>
+              <Link to="/how-it-works" className="text-sm font-semibold text-teal-800 hover:underline">How access works</Link>
+            </div>
+          </div>
+          <div className="flex flex-col justify-center bg-teal-50 p-5 sm:p-8">
+            {semesterPass ? (
+              <>
+                <h3 className="font-display text-lg font-bold text-ink-950">{semesterPass.name}</h3>
+                <p className="mt-1.5 font-display text-3xl font-bold text-teal-900">{formatPrice(semesterPass.price_minor, semesterPass.currency)}</p>
+                {semesterPass.description && <p className="mt-2 text-sm leading-relaxed text-ink-700">{semesterPass.description}</p>}
+              </>
+            ) : (
+              <>
+                <h3 className="font-display text-lg font-bold text-ink-950">Semester and session access</h3>
+                <p className="mt-2 text-sm leading-relaxed text-ink-700">Open Passes to see current prices and coverage, or start from the exact material you want to study.</p>
+              </>
+            )}
+          </div>
+        </Card>
       </section>
 
       <section className="border-t border-ink-100 bg-white">
