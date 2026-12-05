@@ -11,9 +11,11 @@ This is the backend API for the Learning Resource Platform project.
 ```powershell
 cd backend
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 copy .env.example .env
 ```
+
+Vercel installs only `requirements.txt`; the development requirements add the test runner and test client.
 
 ## Database setup
 
