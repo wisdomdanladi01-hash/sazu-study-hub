@@ -15,7 +15,7 @@ pip install -r requirements-dev.txt
 copy .env.example .env
 ```
 
-Vercel installs only `requirements.txt`; the development requirements add the test runner and test client.
+Vercel installs only `requirements.txt`; the development requirements add the test runner.
 
 ## Database setup
 
