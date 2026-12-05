@@ -55,6 +55,8 @@ class SubscriptionPackageCreate(BaseModel):
             raise ValueError("An academic level must be selected for level pass packages.")
         if self.package_type == "course" and not self.course_id:
             raise ValueError("A course must be selected for course pass packages.")
+        if self.package_type == "course" and not self.semester_id:
+            raise ValueError("A semester must be selected for course pass packages.")
         if self.package_type == "resource" and not self.resource_id:
             raise ValueError("A resource must be selected for single resource packages.")
         if self.package_type == "resource_package" and not (self.resource_id or self.academic_level_id):

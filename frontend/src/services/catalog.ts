@@ -79,6 +79,7 @@ export interface ResourcePage {
 export interface ResourceOffer {
   package_id: number;
   name: string;
+  package_type: 'subscription' | 'semester' | 'session' | 'level' | 'course' | 'resource' | 'resource_package';
   coverage: string;
   amount_minor: number;
   currency: string;

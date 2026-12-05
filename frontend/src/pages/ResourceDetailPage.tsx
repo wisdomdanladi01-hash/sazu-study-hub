@@ -211,7 +211,7 @@ export function ResourceDetailPage() {
                       <p className="mt-1 font-display text-2xl font-extrabold tracking-tight text-ink-950">{formatPrice(offer.amount_minor, offer.currency)}</p>
                     </header>
                     <div className="px-4 pb-4 pt-1">
-                      <PassTerms coverage={offer.coverage} startsAt={offer.starts_at} endsAt={offer.expires_at} />
+                      <PassTerms packageType={offer.package_type} coverage={offer.coverage} startsAt={offer.starts_at} endsAt={offer.expires_at} />
                       {!staffPreview && (
                         <Button fullWidth type="button" size="sm" className="mt-3" loading={checkout === offer.package_id} disabled={checkout !== null}
                           aria-describedby={`material-pass-${offer.package_id}`}

@@ -233,7 +233,7 @@ export function HowItWorksPage() {
           <div className="lg:col-span-5 animate-slide-up-delay-1">
             <div className="relative overflow-hidden rounded-3xl shadow-2xl border border-ink-200 group">
               <img
-                src="https://images.pexels.com/photos/1438072/pexels-photo-1438072.jpeg?auto=compress&cs=tinysrgb&w=1200"
+                src="https://images.pexels.com/photos/5905709/pexels-photo-5905709.jpeg?auto=compress&cs=tinysrgb&w=1200"
                 alt="University students studying together in a modern academic library"
                 className="w-full h-80 sm:h-96 object-cover transition-transform duration-700 group-hover:scale-105"
                 loading="eager"

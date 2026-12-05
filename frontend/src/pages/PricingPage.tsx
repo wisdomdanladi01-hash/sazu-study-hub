@@ -24,7 +24,7 @@ const passDetails = {
   semester: semesterPass,
   session: { label: 'Session pass', icon: Layers, order: 1, summary: 'Study across the academic session with access to eligible materials at your level.' },
   level: { label: 'Level pass', icon: GraduationCap, order: 2, summary: 'Access eligible materials at the academic level shown below.' },
-  course: { label: 'Course pass', icon: BookOpen, order: 3, summary: 'Access eligible materials for the listed course.' },
+  course: { label: 'Course pass', icon: BookOpen, order: 3, summary: 'Access eligible materials and practice for the listed course through its selected semester.' },
   resource: documentPass,
   resource_package: documentPass,
 } satisfies Record<SubscriptionPackage['package_type'], typeof semesterPass>;
@@ -70,7 +70,7 @@ function AccessPassCard({ pkg, signedIn, pendingId, onCheckout }: {
             <p className="mt-1 text-sm font-semibold text-teal-800">{formatPrice(subscriberPrice, pkg.currency)} with an active subscription</p>
           ) : null}
         </div>
-        <PassTerms coverage={pkg.target_name} startsAt={pkg.access_starts_at} endsAt={pkg.access_expires_at} />
+        <PassTerms packageType={pkg.package_type} coverage={pkg.target_name} startsAt={pkg.access_starts_at} endsAt={pkg.access_expires_at} />
         <div className="mt-auto pt-4">
           {forDocument ? (
             <Link to={pkg.resource_id ? `/materials/${pkg.resource_id}` : '/materials'} aria-describedby={titleId}

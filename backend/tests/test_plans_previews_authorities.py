@@ -20,6 +20,7 @@ from app.models.identity import VerificationDocument, VerificationSubmission
 from app.models.resource import Resource, ResourceFile
 from app.models.user import Role, User
 from app.services.paystack import VerifiedTransaction
+from app.services.resources import find_paid_entitlement
 
 
 def _seed_roles(db):
@@ -220,6 +221,7 @@ def test_four_plan_types_and_entitlements(client, db_session, monkeypatch):
         file_checksum_sha256="dummy",
         is_published=True,
         course_id=data["course1"].id,
+        semester_id=data["sem1"].id,
     )
     db_session.add(res_obj)
     db_session.commit()
@@ -260,8 +262,14 @@ def test_four_plan_types_and_entitlements(client, db_session, monkeypatch):
         "price_minor": 30000,
         "currency": "NGN",
         "course_id": data["course1"].id,
+        "semester_id": data["sem1"].id,
         "is_active": True,
     }
+    missing_semester = {key: value for key, value in course_plan.items() if key != "semester_id"}
+    invalid_course_plan = client.post(
+        "/api/v1/admin/subscriptions/packages", json=missing_semester, headers=admin_hdr
+    )
+    assert invalid_course_plan.status_code == 422
     r = client.post("/api/v1/admin/subscriptions/packages", json=course_plan, headers=admin_hdr)
     assert r.status_code == 201, r.text
     course_pkg_id = r.json()["id"]
@@ -316,6 +324,12 @@ def test_four_plan_types_and_entitlements(client, db_session, monkeypatch):
 
     verify_res = client.post(f"/api/v1/payments/{ref}/verify", headers=student_hdr)
     assert verify_res.status_code == 200, verify_res.text
+    duplicate_checkout = client.post(
+        "/api/v1/payments/initialize",
+        json={"package_id": course_pkg_id},
+        headers=student_hdr,
+    )
+    assert duplicate_checkout.status_code == 409
 
     # Verify Entitlement was created for course1
     ent = db_session.scalar(
@@ -326,6 +340,13 @@ def test_four_plan_types_and_entitlements(client, db_session, monkeypatch):
         )
     )
     assert ent is not None
+    assert ent.expires_at.date() == data["sem1"].ends_on + timedelta(days=1)
+    assert find_paid_entitlement(
+        db_session, data["student"], resource_id=res_obj.id, course_id=None, semester_id=None
+    ) is not None
+    assert find_paid_entitlement(
+        db_session, data["student"], resource_id=None, course_id=data["course1"].id, semester_id=data["sem2"].id
+    ) is None
 
     # Check metrics on admin package endpoint
     admin_pkgs = client.get("/api/v1/admin/subscriptions/packages", headers=admin_hdr).json()

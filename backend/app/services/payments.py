@@ -67,7 +67,13 @@ def get_package_target_name(db: Session, package: AccessPackage) -> str:
         return f"Level {package.academic_level_id}"
     elif package.package_type == "course" and package.course_id:
         course = db.get(Course, package.course_id)
-        return f"{course.code} - {course.title}" if course else f"Course {package.course_id}"
+        course_name = f"{course.code} - {course.title}" if course else f"Course {package.course_id}"
+        semester = db.get(Semester, package.semester_id) if package.semester_id else None
+        if semester is None:
+            return course_name
+        session = db.get(AcademicSession, semester.academic_session_id)
+        term_name = f"{session.name if session else 'Session'} - Semester {semester.number}"
+        return f"{course_name} - {term_name}"
     elif package.package_type in ("resource", "resource_package") and package.resource_id:
         res = db.get(Resource, package.resource_id)
         return res.title if res else f"Resource {package.resource_id}"
@@ -78,7 +84,7 @@ def get_package_target_name(db: Session, package: AccessPackage) -> str:
 
 def package_access_window(db: Session, package: AccessPackage, now: datetime) -> tuple[datetime, datetime] | None:
     period = None
-    if package.package_type in ("subscription", "semester"):
+    if package.package_type in ("subscription", "semester", "course"):
         period = db.get(Semester, package.semester_id) if package.semester_id else None
     elif package.package_type == "session":
         period = db.get(AcademicSession, package.academic_session_id) if package.academic_session_id else None
@@ -126,6 +132,7 @@ def resource_offers(db: Session, user: User, resource: Resource, *, preview: boo
         offers.append(ResourceOffer(
             package_id=package.id,
             name=package.name,
+            package_type=package.package_type,
             coverage=coverage,
             amount_minor=package_price(package, has_discount),
             currency=package.currency,
@@ -204,6 +211,8 @@ def create_subscription_package(
     elif package_type == "course":
         if not course_id or db.get(Course, course_id) is None:
             raise PolicyError("The selected course does not exist.")
+        if not semester_id or db.get(Semester, semester_id) is None:
+            raise PolicyError("A valid semester must be selected for the course pass.")
     elif package_type in ("resource", "resource_package"):
         if resource_id is None:
             if package_type != "resource_package" or not academic_level_id or db.get(AcademicLevel, academic_level_id) is None:
@@ -282,7 +291,7 @@ def update_subscription_package(
     effective_course_id = changes.get("course_id", package.course_id)
     effective_resource_id = changes.get("resource_id", package.resource_id)
 
-    if effective_type in ("subscription", "semester") and effective_semester_id is not None:
+    if effective_type in ("subscription", "semester", "course") and effective_semester_id is not None:
         if db.get(Semester, effective_semester_id) is None:
             raise PolicyError("The selected semester does not exist.")
     elif effective_type == "session" and effective_session_id is not None:
@@ -297,6 +306,12 @@ def update_subscription_package(
     elif effective_type in ("resource", "resource_package") and effective_resource_id is not None:
         if db.get(Resource, effective_resource_id) is None:
             raise PolicyError("The selected resource does not exist.")
+
+    if effective_type == "course":
+        if effective_course_id is None:
+            raise PolicyError("A course must be selected for a course pass.")
+        if effective_semester_id is None or db.get(Semester, effective_semester_id) is None:
+            raise PolicyError("A valid semester must be selected for the course pass.")
 
     if changes.get("currency", package.currency) != "NGN":
         raise PolicyError("Paystack subscriptions currently support NGN packages only.")
@@ -532,11 +547,33 @@ def initialize_payment(
     elif package.package_type == "course":
         if package.course_id is None:
             raise PolicyError("This package has no course assigned.")
-        paid_ent = find_paid_entitlement(
-            db, user, resource_id=None, course_id=package.course_id, semester_id=None
+        if package.semester_id is None:
+            raise PolicyError("This package has no semester assigned.")
+        course_semester = db.get(Semester, package.semester_id)
+        if course_semester is None:
+            raise PolicyError("The package semester no longer exists.")
+        course_end = datetime.combine(
+            course_semester.ends_on + timedelta(days=1), time.min, tzinfo=timezone.utc
         )
-        if paid_ent is not None:
-            raise ConflictError("You already have an active pass for this course.")
+        if course_end <= now:
+            raise PolicyError("This course pass semester has already ended.")
+        existing_course_pass = db.scalar(
+            select(Entitlement.id)
+            .join(Payment, Payment.id == Entitlement.payment_id)
+            .join(AccessPackage, AccessPackage.id == Entitlement.package_id)
+            .where(
+                Entitlement.user_id == user.id,
+                Entitlement.course_id == package.course_id,
+                Entitlement.status == "active",
+                Payment.status == "succeeded",
+                AccessPackage.package_type == "course",
+                AccessPackage.semester_id == package.semester_id,
+                or_(Entitlement.expires_at.is_(None), Entitlement.expires_at > now),
+            )
+            .limit(1)
+        )
+        if existing_course_pass is not None:
+            raise ConflictError("You already have an active pass for this course and semester.")
 
     is_active_subscriber = _user_has_any_active_subscription(db, user.id, now)
     effective_amount_minor = package_price(package, is_active_subscriber)
@@ -865,15 +902,25 @@ def verify_payment(
 
     elif pkg_type == "course":
         course = db.get(Course, package.course_id)
-        if course is None:
+        course_semester = db.get(Semester, package.semester_id) if package.semester_id else None
+        if course is None or course_semester is None:
             payment.status = "succeeded"
             payment.verified_at = now
             payment.refund_review_status = "pending"
-            payment.failure_reason = "Verified payment has no valid course; manual reconciliation is required."
+            payment.failure_reason = "Verified payment has no valid course or semester; manual reconciliation is required."
             db.commit()
             return payment, None
 
-        course_expires = now + timedelta(days=365)
+        course_expires = datetime.combine(
+            course_semester.ends_on + timedelta(days=1), time.min, tzinfo=timezone.utc
+        )
+        if course_expires <= now:
+            payment.status = "succeeded"
+            payment.verified_at = now
+            payment.refund_review_status = "pending"
+            payment.failure_reason = "The selected semester ended before access was activated. This payment needs reconciliation."
+            db.commit()
+            return payment, None
         db.add(
             Entitlement(
                 user_id=payment.user_id,

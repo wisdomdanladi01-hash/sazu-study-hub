@@ -607,10 +607,13 @@ def package_covers_target(
         ) is not None
 
     if kind == "course":
-        if course_id is None:
+        if (
+            course_id is None or semester_id is None or package.semester_id is None
+            or semester_id != package.semester_id
+        ):
             return False
         if package.course_id is not None:
-            return course_id == package.course_id
+            return course_id == package.course_id and semester_id == package.semester_id
         return db.scalar(
             select(PackageCourse.id).where(
                 PackageCourse.package_id == package.id, PackageCourse.course_id == course_id
@@ -719,6 +722,13 @@ def find_paid_entitlement(
             covered = resource_id == grant.resource_id
         elif grant.course_id is not None:
             covered = course_id == grant.course_id
+            if package is not None and package.package_type == "course":
+                semester = db.get(Semester, package.semester_id) if package.semester_id else None
+                covered = bool(
+                    covered and semester is not None
+                    and semester_id == semester.id
+                    and semester.starts_on <= now.date() <= semester.ends_on
+                )
         else:
             covered = package is not None and package_covers_target(
                 db, package, level_id=level_id, resource=resource, course_id=course_id, semester_id=semester_id

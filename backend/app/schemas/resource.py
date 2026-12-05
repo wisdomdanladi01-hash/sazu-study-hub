@@ -143,6 +143,7 @@ class ViewerPage(BaseModel):
 class ResourceOffer(BaseModel):
     package_id: int
     name: str
+    package_type: str
     coverage: str
     amount_minor: int
     currency: str

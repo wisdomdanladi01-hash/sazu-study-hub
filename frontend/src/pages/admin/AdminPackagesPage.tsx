@@ -198,7 +198,7 @@ export function AdminPackagesPage() {
       subscriberPriceMinor = Math.round(subPrice * 100);
     }
 
-    if (packageType === 'semester' && !packageSemesterId) {
+    if ((packageType === 'semester' || packageType === 'course') && !packageSemesterId) {
       setFormError('Please select a target semester. If none exist, create one in Academic Directory.');
       return;
     }
@@ -222,7 +222,7 @@ export function AdminPackagesPage() {
     setSubmitting(true);
     const scope = {
       package_type: editingSameType ? editingPackage?.package_type ?? packageType : packageType,
-      semester_id: packageType === 'semester' ? Number(packageSemesterId) : editingSameType ? editingPackage?.semester_id ?? null : null,
+      semester_id: packageType === 'semester' || packageType === 'course' ? Number(packageSemesterId) : editingSameType ? editingPackage?.semester_id ?? null : null,
       academic_session_id: packageType === 'session' ? Number(packageSessionId) : editingSameType ? editingPackage?.academic_session_id ?? null : null,
       academic_level_id: needsLevel ? Number(packageLevelId) : editingSameType ? editingPackage?.academic_level_id ?? null : null,
       course_id: packageType === 'course' ? Number(packageCourseId) : editingSameType ? editingPackage?.course_id ?? null : null,
@@ -265,7 +265,7 @@ export function AdminPackagesPage() {
   const getSemesterLabel = (sem: AdminSemester) => {
     const sess = sessions.find((s) => s.id === sem.academic_session_id);
     const semName = sem.number === 1 ? '1st Semester' : sem.number === 2 ? '2nd Semester' : `Semester ${sem.number}`;
-    return `${sess?.name ?? 'Session'} - ${semName} (${formatDate(sem.starts_on)} to ${formatDate(sem.ends_on)})`;
+    return `${sess?.name ?? 'Session'} - ${semName}`;
   };
 
   return (
@@ -592,10 +592,10 @@ export function AdminPackagesPage() {
           </div>
 
           {/* Conditional Target Scope Picker */}
-          {packageType === 'semester' && (
+          {(packageType === 'semester' || packageType === 'course') && (
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-ink-600 mb-1">
-                Target Semester
+                {packageType === 'course' ? 'Course pass semester' : 'Target Semester'}
               </label>
               {semesters.length > 0 ? (
                 <Select
