@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { PassTerms } from '@/components/PassTerms';
 import { ResourceCard } from '@/components/ResourceCard';
+import { CourseVideoPlayer } from '@/components/CourseVideoPlayer';
 import { StudyPlanLink } from '@/components/StudyPlanner';
 import { formatDateTime, formatPrice } from '@/utils/format';
 
@@ -140,6 +141,14 @@ export function ResourceDetailPage() {
             )}
           </div>
           {resource.description && <p className="text-sm leading-relaxed text-ink-700">{resource.description}</p>}
+          {access.allowed && resource.videoUrl && (
+            <CourseVideoPlayer
+              key={`${resource.id}-${profile?.id ?? 'guest'}`}
+              resourceId={Number(resource.id)}
+              videoUrl={resource.videoUrl}
+              userId={staffPreview ? undefined : profile?.id}
+            />
+          )}
           {resource.sourceNote && (
             <p className="text-sm text-ink-600"><strong>Source</strong> · {resource.sourceNote}</p>
           )}
@@ -174,9 +183,13 @@ export function ResourceDetailPage() {
             {access.allowed && (
               <>
                 {access.expires_at && <p className="text-sm text-ink-600">Access ends {formatDateTime(access.expires_at)}.</p>}
-                <Button fullWidth leftIcon={<BookOpen className="h-4 w-4" />} onClick={() => navigate(`${detailPath}/read`, { state: { catalogPath, staffPreview } })}>
-                  {staffPreview ? 'Preview in reader' : 'Read material'}
-                </Button>
+                {resource.videoUrl ? (
+                  <p className="text-sm font-medium text-teal-800">Video lesson available on this page.</p>
+                ) : (
+                  <Button fullWidth leftIcon={<BookOpen className="h-4 w-4" />} onClick={() => navigate(`${detailPath}/read`, { state: { catalogPath, staffPreview } })}>
+                    {staffPreview ? 'Preview in reader' : 'Read material'}
+                  </Button>
+                )}
                 {profile && !staffPreview && (
                   <StudyPlanLink task={{ title: resource.title, resource_id: Number(resource.id) }}>Add to study plan</StudyPlanLink>
                 )}

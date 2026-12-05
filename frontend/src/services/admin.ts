@@ -126,6 +126,7 @@ export interface AdminResourceItem {
   title: string;
   description: string | null;
   source_note?: string | null;
+  video_url?: string | null;
   file_name: string;
   mime_type: string;
   file_size_bytes: number;

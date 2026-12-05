@@ -150,6 +150,14 @@ def _viewer_access(db: Session, user: User, resource_id: int) -> tuple[Resource,
     return resource, decision
 
 
+def _require_document_resource(resource: Resource) -> None:
+    if resource.video_url:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This resource is a video. Open it from the course resource page.",
+        )
+
+
 @router.get("/categories", response_model=list[ResourceCategoryResponse])
 def resource_categories(
     _user: User = Depends(get_current_user),
@@ -233,6 +241,17 @@ def get_resource_preview(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
 
     policy = resource.preview_policy or "none"
+    if resource.video_url:
+        return ResourcePreviewResponse(
+            id=resource.id,
+            title=resource.title,
+            file_name=resource.file_name,
+            mime_type=resource.mime_type,
+            preview_policy=policy,
+            preview_available=False,
+            preview_type="unsupported",
+            message="Watch this course video from its resource page.",
+        )
 
     # If preview policy is none and access is not public:
     if policy == "none" and resource.access_policy != "public":
@@ -332,6 +351,7 @@ def stream_preview_file(
     db: Session = Depends(get_db),
 ) -> FileResponse:
     resource = _get_resource_or_404(db, resource_id)
+    _require_document_resource(resource)
     user = _get_optional_user(credentials, db)
     is_admin = _is_admin(db, user) if user else False
     if not resource_is_available(resource) and not is_admin:
@@ -384,6 +404,7 @@ def viewer_manifest(
 ) -> ViewerManifest:
     """Page list for the secure in-app viewer. The original file is never sent to students."""
     resource, decision = _viewer_access(db, user, resource_id)
+    _require_document_resource(resource)
     sources = resource_sources(resource)
     try:
         pages, skipped = build_page_index(sources)
@@ -441,6 +462,7 @@ def viewer_page(
 ) -> Response:
     """One watermarked page, rendered on the server and never cached by the browser HTTP cache."""
     resource, _decision = _viewer_access(db, user, resource_id)
+    _require_document_resource(resource)
     sources = resource_sources(resource)
     try:
         pages, _skipped = build_page_index(sources)
@@ -461,6 +483,7 @@ def download_resource(
     db: Session = Depends(get_db),
 ) -> FileResponse:
     resource = _get_resource_or_404(db, resource_id)
+    _require_document_resource(resource)
     is_admin = _is_admin(db, user)
     if not is_admin:
         if not resource_is_available(resource):
@@ -490,6 +513,7 @@ def get_resource_files(
     db: Session = Depends(get_db),
 ) -> list[ResourceFileResponse]:
     resource = _get_resource_or_404(db, resource_id)
+    _require_document_resource(resource)
     is_admin = _is_admin(db, user)
     if not is_admin and not resource_is_available(resource):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
@@ -504,6 +528,7 @@ def download_resource_file_item(
     db: Session = Depends(get_db),
 ) -> FileResponse:
     resource = _get_resource_or_404(db, resource_id)
+    _require_document_resource(resource)
     is_admin = _is_admin(db, user)
     if not is_admin:
         if not resource_is_available(resource):
@@ -553,6 +578,7 @@ def admin_list_resources(
 @admin_router.post("", response_model=ResourceResponse, status_code=status.HTTP_201_CREATED)
 def upload_resource(
     title: Annotated[str, Form(min_length=1, max_length=255)],
+    video_url: Annotated[str | None, Form(max_length=500)] = None,
     upload: Annotated[UploadFile | None, File()] = None,
     files: Annotated[list[UploadFile] | None, File()] = None,
     description: Annotated[str | None, Form(max_length=10_000)] = None,
@@ -584,10 +610,10 @@ def upload_resource(
     if upload and upload not in uploaded_files:
         uploaded_files.insert(0, upload)
 
-    if not uploaded_files:
+    if not uploaded_files and not video_url:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="At least one file or document is required for upload.",
+            detail="Add a YouTube video link or upload at least one file.",
         )
 
     file_items: list[tuple[bytes, str, str | None]] = []
@@ -623,6 +649,7 @@ def upload_resource(
             available_from=available_from,
             available_until=available_until,
             files=file_items,
+            video_url=video_url,
         )
     except PolicyError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -679,6 +706,7 @@ def replace_file(
     db: Session = Depends(get_db),
 ) -> ResourceResponse:
     resource = _get_resource_or_404(db, resource_id)
+    _require_document_resource(resource)
     content = _read_upload(upload)
     try:
         return replace_resource_file(

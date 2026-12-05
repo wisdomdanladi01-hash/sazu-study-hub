@@ -40,6 +40,7 @@ export interface Resource {
   semester?: Semester;
   session?: string;
   sourceNote?: string;
+  videoUrl?: string;
   authorTag?: string; // e.g. "Compiled by a SAZU contributor" — never claims official authorship
   description: string;
   previewAvailable: boolean;

@@ -12,6 +12,7 @@ import { Alert } from '@/components/ui/Alert';
 import { Dialog } from '@/components/ui/Dialog';
 import {
   Plus,
+  Play,
   Search,
   Upload,
   Edit2,
@@ -88,7 +89,7 @@ export function AdminResourcesPage() {
         <div>
           <h1 className="font-display text-2xl font-bold text-ink-950">Learning Resource Management</h1>
           <p className="mt-1 text-sm text-ink-600">
-            Upload course materials, associate academic offerings, manage multi-page resources, and configure storage.
+            Add course documents or YouTube lessons, associate academic offerings, and configure student access.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -96,7 +97,7 @@ export function AdminResourcesPage() {
             Refresh
           </Button>
           <Button size="sm" onClick={() => setUploadModalOpen(true)} leftIcon={<Plus className="h-4 w-4" />}>
-            Upload Material
+            Add Resource
           </Button>
         </div>
       </div>
@@ -137,7 +138,7 @@ export function AdminResourcesPage() {
       {/* Resources Table */}
       <Card className="overflow-hidden">
         <div className="p-4 bg-ink-50 border-b border-ink-100 flex items-center justify-between text-xs font-bold text-ink-700">
-          <span>{resources.length} learning resource{resources.length === 1 ? '' : 's'} recorded</span>
+          <span>{resources.length} course resource{resources.length === 1 ? '' : 's'} recorded</span>
         </div>
 
         {resources.length === 0 ? (
@@ -150,7 +151,7 @@ export function AdminResourcesPage() {
               <thead className="bg-ink-50/50 border-b border-ink-100 text-xs font-bold uppercase text-ink-600">
                 <tr>
                   <th className="px-4 py-3">Resource Title</th>
-                  <th className="px-4 py-3">File / Storage</th>
+                  <th className="px-4 py-3">Content</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Viewer Status</th>
                   <th className="px-4 py-3">Access Policy</th>
@@ -161,7 +162,8 @@ export function AdminResourcesPage() {
               </thead>
               <tbody className="divide-y divide-ink-100">
                 {resources.map((r) => {
-                  const isViewerReady = r.mime_type === 'application/pdf' || r.mime_type.startsWith('image/')
+                  const isVideo = Boolean(r.video_url);
+                  const isViewerReady = isVideo || r.mime_type === 'application/pdf' || r.mime_type.startsWith('image/')
                     || r.mime_type === 'text/plain' || r.mime_type.includes('wordprocessingml.document');
                   return (
                     <tr key={r.id} className="hover:bg-ink-50/50">
@@ -175,15 +177,26 @@ export function AdminResourcesPage() {
                         )}
                       </td>
                       <td className="px-4 py-3 text-xs text-ink-600 whitespace-nowrap">
-                        <p className="font-mono">{r.file_name}</p>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          <span className="text-ink-400">{(r.file_size_bytes / 1024).toFixed(0)} KB</span>
-                          <span className="text-ink-300">•</span>
-                          <Badge tone={r.storage_provider === 'vercel_blob' ? 'teal' : 'neutral'} className="text-[10px] py-0 px-1.5">
-                            {r.storage_provider === 'vercel_blob' ? 'Vercel Blob' : 'Local Storage'}
-                          </Badge>
-                        </div>
-                        {r.files && r.files.length > 1 && (
+                        {isVideo ? (
+                          <>
+                            <a href={r.video_url ?? undefined} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:text-teal-900">
+                              <Play className="h-3 w-3" /> YouTube video <ExternalLink className="h-3 w-3" />
+                            </a>
+                            <p className="mt-1 text-[11px] text-ink-500">Hosted video link</p>
+                          </>
+                        ) : (
+                          <>
+                            <p className="font-mono">{r.file_name}</p>
+                            <div className="flex items-center gap-1.5 mt-0.5">
+                              <span className="text-ink-400">{(r.file_size_bytes / 1024).toFixed(0)} KB</span>
+                              <span className="text-ink-300">•</span>
+                              <Badge tone={r.storage_provider === 'vercel_blob' ? 'teal' : 'neutral'} className="text-[10px] py-0 px-1.5">
+                                {r.storage_provider === 'vercel_blob' ? 'Vercel Blob' : 'Local Storage'}
+                              </Badge>
+                            </div>
+                          </>
+                        )}
+                        {!isVideo && r.files && r.files.length > 1 && (
                           <button
                             type="button"
                             onClick={() => setViewFilesItem(r)}
@@ -200,7 +213,7 @@ export function AdminResourcesPage() {
                       </td>
                       <td className="px-4 py-3">
                         <Badge tone={isViewerReady ? 'teal' : 'amber'}>
-                          {isViewerReady ? 'Viewer Ready' : 'Needs re-upload as PDF'}
+                          {isVideo ? 'Video lesson' : isViewerReady ? 'Viewer Ready' : 'Needs re-upload as PDF'}
                         </Badge>
                       </td>
                       <td className="px-4 py-3 text-xs">
@@ -378,6 +391,8 @@ function UploadResourceModal({
   const [resourceTypeId, setResourceTypeId] = useState('');
   const [description, setDescription] = useState('');
   const [sourceNote, setSourceNote] = useState('');
+  const [resourceKind, setResourceKind] = useState<'document' | 'video'>('document');
+  const [videoUrl, setVideoUrl] = useState('');
 
   // Section C: File Uploads (Multiple images or single PDF)
   const [files, setFiles] = useState<UploadFileItem[]>([]);
@@ -499,8 +514,12 @@ function UploadResourceModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (files.length === 0) {
+    if (resourceKind === 'document' && files.length === 0) {
       setErr('Please select or drop at least one file or image to upload.');
+      return;
+    }
+    if (resourceKind === 'video' && !videoUrl.trim()) {
+      setErr('Enter the YouTube link for this course video.');
       return;
     }
     if (!courseId && !selectedOffering) {
@@ -514,6 +533,7 @@ function UploadResourceModal({
     formData.append('title', title.trim());
     formData.append('description', description.trim() || '');
     if (sourceNote.trim()) formData.append('source_note', sourceNote.trim());
+    if (resourceKind === 'video') formData.append('video_url', videoUrl.trim());
     formData.append('is_published', isPublished ? 'true' : 'false');
     formData.append('access_policy', accessPolicy);
     formData.append('requires_verification', requiresVerification ? 'true' : 'false');
@@ -530,9 +550,7 @@ function UploadResourceModal({
     if (semesterId) formData.append('semester_id', semesterId);
 
     // Append ordered files
-    files.forEach((item) => {
-      formData.append('files', item.file);
-    });
+    if (resourceKind === 'document') files.forEach((item) => formData.append('files', item.file));
 
     try {
       onSuccess(await adminService.uploadResource(formData));
@@ -543,7 +561,7 @@ function UploadResourceModal({
   };
 
   return (
-    <Dialog open onClose={onClose} title="Upload Learning Material" size="lg">
+    <Dialog open onClose={onClose} title="Add Course Resource" size="lg">
       <form onSubmit={handleSubmit} className="space-y-6">
         {err && <Alert tone="error">{err}</Alert>}
 
@@ -730,15 +748,42 @@ function UploadResourceModal({
           </div>
         </section>
 
-        {/* SECTION C: FILE UPLOAD (MULTI-IMAGE / PDF) */}
+        {/* SECTION C: DOCUMENT OR VIDEO */}
         <section className="space-y-3.5">
           <div className="flex items-center gap-2 pb-2 border-b border-ink-100">
-            <Upload className="h-5 w-5 text-teal-700" />
+            {resourceKind === 'video' ? <Play className="h-5 w-5 text-teal-700" /> : <Upload className="h-5 w-5 text-teal-700" />}
             <h3 className="font-display font-bold text-sm text-ink-950 uppercase tracking-wider">
-              Section C: Document & Image Upload
+              Section C: Learning Content
             </h3>
           </div>
 
+          <div className="grid grid-cols-2 gap-2 rounded-xl bg-ink-50 p-1" role="group" aria-label="Resource content type">
+            <button type="button" onClick={() => setResourceKind('document')}
+              className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${resourceKind === 'document' ? 'bg-white text-teal-800 shadow-sm' : 'text-ink-600 hover:bg-white/70'}`}>
+              <FileText className="h-4 w-4" /> Document
+            </button>
+            <button type="button" onClick={() => setResourceKind('video')}
+              className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${resourceKind === 'video' ? 'bg-white text-teal-800 shadow-sm' : 'text-ink-600 hover:bg-white/70'}`}>
+              <Play className="h-4 w-4" /> YouTube lesson
+            </button>
+          </div>
+
+          {resourceKind === 'video' ? (
+            <div className="space-y-2 rounded-2xl border border-teal-100 bg-teal-50/50 p-4">
+              <Input
+                type="url"
+                label="YouTube video link"
+                value={videoUrl}
+                onChange={(event) => setVideoUrl(event.target.value)}
+                required
+                placeholder="https://www.youtube.com/watch?v=..."
+              />
+              <p className="text-xs leading-relaxed text-ink-600">
+                Add a YouTube lesson for the selected course. Students can watch it on the resource page and keep personal notes.
+              </p>
+            </div>
+          ) : (
+            <>
           <div
             onClick={() => uploadInputRef.current?.click()}
             onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
@@ -848,6 +893,8 @@ function UploadResourceModal({
               </div>
             </div>
           )}
+            </>
+          )}
         </section>
 
         {/* SECTION D: ACCESS AND PUBLICATION */}
@@ -950,6 +997,7 @@ function EditResourceModal({
   const [title, setTitle] = useState(item.title);
   const [description, setDescription] = useState(item.description ?? '');
   const [sourceNote, setSourceNote] = useState(item.source_note ?? '');
+  const [videoUrl, setVideoUrl] = useState(item.video_url ?? '');
   const [courseId, setCourseId] = useState(String(item.course_id ?? ''));
   const [sessionId, setSessionId] = useState(String(item.academic_session_id ?? ''));
   const [semesterId, setSemesterId] = useState(String(item.semester_id ?? ''));
@@ -965,6 +1013,10 @@ function EditResourceModal({
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (item.video_url && !videoUrl.trim()) {
+      setErr('Enter the YouTube link for this course video.');
+      return;
+    }
     setSaving(true);
     setErr(null);
     const changedCourse = Number(courseId || 0) !== (item.course_id ?? 0)
@@ -975,6 +1027,7 @@ function EditResourceModal({
         title: title.trim(),
         description: description.trim() || null,
         source_note: sourceNote.trim() || null,
+        ...(item.video_url ? { video_url: videoUrl.trim() } : {}),
         course_id: courseId ? Number(courseId) : null,
         academic_session_id: sessionId ? Number(sessionId) : null,
         semester_id: semesterId ? Number(semesterId) : null,
@@ -999,9 +1052,13 @@ function EditResourceModal({
       <form onSubmit={save} className="space-y-4">
         {err && <Alert tone="error">{err}</Alert>}
 
-        <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} required />
+        <Input label={item.video_url ? 'Video lesson title' : 'Material title'} value={title} onChange={(e) => setTitle(e.target.value)} required />
         <Input label="Description" value={description} onChange={(e) => setDescription(e.target.value)} />
         <Input label="Source" maxLength={1000} value={sourceNote} onChange={(e) => setSourceNote(e.target.value)} />
+        {item.video_url && (
+          <Input type="url" label="YouTube video link" value={videoUrl}
+            onChange={(e) => setVideoUrl(e.target.value)} required />
+        )}
         <Select label="Course" value={courseId} onChange={(e) => setCourseId(e.target.value)}>
           <option value="">Course not recorded</option>
           {catalogue?.courses.map((course) => <option key={course.id} value={course.id}>{course.code} · {course.title}</option>)}

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -49,6 +50,27 @@ _RESOURCE_REFERENCES = {
     "semester_id": Semester,
     "resource_type_id": ResourceType,
 }
+
+_YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
+
+
+def normalize_youtube_url(value: str) -> str:
+    parsed = urlparse(value.strip())
+    host = (parsed.hostname or "").lower()
+    video_id = ""
+    if parsed.scheme != "https" or host not in _YOUTUBE_HOSTS:
+        raise PolicyError("Use a valid HTTPS YouTube video link.")
+    if host == "youtu.be":
+        video_id = parsed.path.strip("/").split("/")[0]
+    elif parsed.path == "/watch":
+        video_id = parse_qs(parsed.query).get("v", [""])[0]
+    else:
+        match = re.match(r"^/(?:embed|shorts|live)/([^/]+)", parsed.path)
+        video_id = match.group(1) if match else ""
+    if not _YOUTUBE_ID.fullmatch(video_id):
+        raise PolicyError("The YouTube link must point to a single video.")
+    return f"https://www.youtube.com/watch?v={video_id}"
 
 
 def _validate_references(db: Session, values: dict[str, Any]) -> None:
@@ -111,6 +133,7 @@ def create_resource(
     content: bytes | None = None,
     files: list[tuple[bytes, str, str | None]] | None = None,
     additional_offering_ids: list[int] | None = None,
+    video_url: str | None = None,
 ) -> Resource:
     # Auto-populate course, level, semester from offering if provided
     if course_offering_id is not None:
@@ -144,36 +167,53 @@ def create_resource(
     if not file_items and content:
         file_items = [(content, original_filename, content_type)]
 
-    if not file_items:
+    normalized_video_url = normalize_youtube_url(video_url) if video_url else None
+    if normalized_video_url and (file_items or course_id is None):
+        raise PolicyError("A YouTube resource must be linked to a course and cannot include uploaded files.")
+    if not file_items and not normalized_video_url:
         raise ValueError("At least one valid file or image must be provided.")
 
-    storage_provider = get_storage_provider()
     stored_files = []
-    try:
-        for idx, (f_content, f_name, f_mime) in enumerate(file_items, start=1):
-            stored = storage_provider.store_file(
-                f_content, f_name, f_mime, subfolder="resources"
-            )
-            stored_files.append((stored, idx))
-    except Exception:
-        for stored, _ in stored_files:
-            storage_provider.delete_file(stored.storage_key)
-        raise
+    if file_items:
+        storage_provider = get_storage_provider()
+        try:
+            for idx, (f_content, f_name, f_mime) in enumerate(file_items, start=1):
+                stored = storage_provider.store_file(
+                    f_content, f_name, f_mime, subfolder="resources"
+                )
+                stored_files.append((stored, idx))
+        except Exception:
+            for stored, _ in stored_files:
+                storage_provider.delete_file(stored.storage_key)
+            raise
 
-    # Primary file is the first file
-    primary_stored, _ = stored_files[0]
-    total_bytes = sum(stored.size_bytes for stored, _ in stored_files)
+    if stored_files:
+        primary_stored, _ = stored_files[0]
+        file_name = primary_stored.original_filename
+        storage_path = primary_stored.storage_key
+        storage_provider_name = primary_stored.storage_provider
+        mime_type = primary_stored.content_type
+        total_bytes = sum(stored.size_bytes for stored, _ in stored_files)
+        checksum = primary_stored.sha256
+    else:
+        file_name = f"{title.strip()[:246]}.youtube"
+        storage_path = ""
+        storage_provider_name = "youtube"
+        mime_type = "video/youtube"
+        total_bytes = 0
+        checksum = None
 
     resource = Resource(
         title=title.strip(),
         description=description,
         source_note=(source_note or "").strip() or None,
-        file_name=primary_stored.original_filename,
-        storage_path=primary_stored.storage_key,
-        storage_provider=primary_stored.storage_provider,
-        mime_type=primary_stored.content_type,
+        video_url=normalized_video_url,
+        file_name=file_name,
+        storage_path=storage_path,
+        storage_provider=storage_provider_name,
+        mime_type=mime_type,
         file_size_bytes=total_bytes,
-        file_checksum_sha256=primary_stored.sha256,
+        file_checksum_sha256=checksum,
         created_by_id=admin.id,
         is_published=is_published,
         access_policy=access_policy,
@@ -217,8 +257,10 @@ def create_resource(
         return resource
     except SQLAlchemyError:
         db.rollback()
-        for stored, _ in stored_files:
-            storage_provider.delete_file(stored.storage_key)
+        if stored_files:
+            storage_provider = get_storage_provider()
+            for stored, _ in stored_files:
+                storage_provider.delete_file(stored.storage_key)
         raise
 
 
@@ -340,6 +382,13 @@ def update_resource(
         if _utc(combined_values["available_until"]) <= _utc(combined_values["available_from"]):
             raise PolicyError("available_until must be later than available_from.")
 
+    if "video_url" in changes:
+        if not resource.video_url:
+            raise PolicyError("A document cannot be changed into a video resource.")
+        if not changes["video_url"] or not changes["video_url"].strip():
+            raise PolicyError("The YouTube video link cannot be blank.")
+        changes["video_url"] = normalize_youtube_url(changes["video_url"])
+
     previous_offering = resource.course_offering_id
     for field_name, value in changes.items():
         if field_name == "title":
@@ -443,9 +492,9 @@ def delete_resource(db: Session, admin: User, resource: Resource) -> None:
 
     storage_provider = get_storage_provider()
     resource_id = resource.id
-    keys_to_delete = [resource.storage_path]
+    keys_to_delete = [resource.storage_path] if resource.storage_path else []
     for rf in resource.files:
-        if rf.storage_key not in keys_to_delete:
+        if rf.storage_key and rf.storage_key not in keys_to_delete:
             keys_to_delete.append(rf.storage_key)
 
     try:

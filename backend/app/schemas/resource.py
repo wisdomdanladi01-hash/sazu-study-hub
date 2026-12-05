@@ -29,6 +29,7 @@ class ResourceResponse(BaseModel):
     title: str
     description: str | None
     source_note: str | None = None
+    video_url: str | None = None
     file_name: str
     storage_path: str
     storage_provider: str = "local_private"
@@ -75,6 +76,7 @@ class ResourceUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=10_000)
     source_note: str | None = Field(default=None, max_length=1000)
+    video_url: str | None = Field(default=None, max_length=500)
     category_id: int | None = Field(default=None, gt=0)
     course_id: int | None = Field(default=None, gt=0)
     course_offering_id: int | None = Field(default=None, gt=0)

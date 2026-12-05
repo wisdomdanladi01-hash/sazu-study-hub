@@ -17,6 +17,7 @@ interface ApiResource {
   title: string;
   description: string | null;
   source_note?: string | null;
+  video_url?: string | null;
   file_name: string;
   mime_type: string;
   file_size_bytes: number;
@@ -131,11 +132,12 @@ function mapResource(item: ApiResource): CatalogResource {
     id: String(item.id),
     courseId: course.id,
     title: item.title,
-    type: resourceTypeLabel(item.resource_type?.name ?? item.category?.name ?? 'Learning material'),
+    type: item.video_url ? 'Video lesson' : resourceTypeLabel(item.resource_type?.name ?? item.category?.name ?? 'Learning material'),
     level: item.academic_level?.code ?? '',
     semester: item.semester?.number === 2 ? 'Second' : item.semester?.number === 1 ? 'First' : undefined,
     session: item.academic_session?.name,
     sourceNote: item.source_note ?? undefined,
+    videoUrl: item.video_url ?? undefined,
     description: item.description ?? '',
     previewAvailable: Boolean(item.preview_allowed),
     previewContent: item.preview_content ?? '',
