@@ -31,14 +31,14 @@ export function AboutPage() {
             </p>
           </div>
           <figure>
-            <img src="/images/study-hub-library-wide.webp"
-              srcSet="/images/study-hub-library-small.webp 768w, /images/study-hub-library-wide.webp 1600w"
+            <img src="/images/study-hub-online-learning-1600.jpg"
+              srcSet="/images/study-hub-online-learning-768.jpg 768w, /images/study-hub-online-learning-1600.jpg 1600w"
               sizes="(max-width: 768px) 100vw, min(92vw, 1200px)"
-              width={1600} height={1068}
-              alt="Three students sitting together outdoors and sharing a laptop"
-              className="aspect-[4/3] w-full rounded-[1.75rem] object-cover object-[50%_55%] sm:aspect-[16/9]" />
+              width={1600} height={1067}
+              alt="A student watching an online lesson at a computer"
+              className="aspect-[4/3] w-full rounded-[1.75rem] object-cover object-center shadow-soft ring-1 ring-ink-900/10 sm:aspect-[16/9]" />
             <figcaption className="mt-2 text-right text-xs text-ink-500">
-              <a href="https://www.pexels.com/photo/1438072/" className="hover:underline">Photo from Pexels</a>
+              <a href="https://www.pexels.com/photo/4145197/" className="hover:underline">Photo from Pexels</a>
             </figcaption>
           </figure>
         </div>

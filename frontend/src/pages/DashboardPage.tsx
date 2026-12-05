@@ -22,6 +22,9 @@ import { formatDate, formatPrice } from '@/utils/format';
 
 type DashboardSection = 'overview' | 'study' | 'materials' | 'account' | 'support';
 
+const panelSurface = 'rounded-3xl border border-ink-100 bg-white shadow-soft';
+const cardSurface = 'rounded-2xl border border-ink-200/80 bg-white shadow-sm';
+
 interface DashboardResponse {
   academic_profile: { programme_name: string | null; department_name: string | null; verified_level_name: string | null } | null;
   verification: { status: string };
@@ -37,8 +40,13 @@ export function DashboardPage() {
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [activeSection, setActiveSection] = useState<DashboardSection>('overview');
   const [offlineError, setOfflineError] = useState<string | null>(null);
+  const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
   const { ids: recentIds } = useRecentlyViewed();
   const studentId = profile?.id;
+
+  useEffect(() => {
+    setAvatarLoadFailed(false);
+  }, [profile?.avatarUrl]);
 
   useEffect(() => {
     setDashboard(null);
@@ -105,13 +113,19 @@ export function DashboardPage() {
 
   return (
     <div className="container-page py-5 sm:py-8">
-      <header className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-ink-200 bg-white p-4 shadow-xs sm:p-6">
+      <header className={`${panelSurface} mb-6 flex flex-wrap items-center justify-between gap-4 bg-gradient-to-r from-white to-teal-50/50 p-4 sm:p-6`}>
         <div className="flex min-w-0 items-center gap-4">
-          <div className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-2xl bg-teal-50 font-display text-xl font-bold text-teal-800 ring-1 ring-ink-100 sm:h-16 sm:w-16">
-            {profile.avatarUrl ? (
-              <img src={profile.avatarUrl} alt={`${studentName}'s profile`} className="h-full w-full object-cover" />
+          <div className="relative grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-full border-[3px] border-white bg-gradient-to-br from-teal-50 to-ink-100 font-display text-xl font-bold text-teal-800 shadow-md ring-1 ring-teal-100 sm:h-20 sm:w-20">
+            {profile.avatarUrl && !avatarLoadFailed ? (
+              <img
+                src={profile.avatarUrl}
+                alt={`${studentName}'s profile`}
+                className="absolute inset-0 h-full w-full rounded-full object-cover object-center"
+                decoding="async"
+                onError={() => setAvatarLoadFailed(true)}
+              />
             ) : (
-              studentName.charAt(0).toUpperCase()
+              <span aria-hidden="true">{studentName.charAt(0).toUpperCase()}</span>
             )}
           </div>
           <div className="min-w-0">
@@ -126,7 +140,7 @@ export function DashboardPage() {
       </header>
 
       <div className="grid items-start gap-5 lg:grid-cols-[15rem_minmax(0,1fr)]">
-        <nav aria-label="Dashboard sections" className="flex gap-2 overflow-x-auto rounded-2xl border border-ink-200 bg-white p-2 lg:sticky lg:top-24 lg:flex-col lg:overflow-visible lg:p-3">
+        <nav aria-label="Dashboard sections" className={`${panelSurface} flex gap-2 overflow-x-auto p-2 lg:sticky lg:top-24 lg:flex-col lg:overflow-visible lg:p-3`}>
           {navigation.map(({ id, label, icon: Icon }) => (
             <button key={id} type="button" onClick={() => setActiveSection(id)} aria-current={activeSection === id ? 'page' : undefined}
               className={`flex shrink-0 items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold transition lg:w-full ${activeSection === id ? 'bg-ink-950 text-white shadow-sm' : 'text-ink-700 hover:bg-ink-50'}`}>
@@ -142,7 +156,7 @@ export function DashboardPage() {
         <main className="min-w-0">
           {activeSection === 'overview' && (
             <div className="space-y-5">
-              <section className="rounded-2xl border border-ink-200 bg-white p-5 sm:p-6">
+              <section className={`${panelSurface} p-5 sm:p-6`}>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="font-display text-xl font-bold text-ink-950">Your study at a glance</h2>
@@ -152,37 +166,37 @@ export function DashboardPage() {
                 </div>
                 <div className="mt-5 grid gap-3 sm:grid-cols-2">
                   {reading && (
-                    <Link to={`/materials/${reading.resourceId}/read`} className="rounded-xl border border-ink-200 p-4 transition hover:border-teal-300 hover:bg-teal-50/50">
+                    <Link to={`/materials/${reading.resourceId}/read`} className={`${cardSurface} p-4 transition hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-soft`}>
                       <span className="flex items-center gap-2 text-sm font-semibold text-teal-800"><BookOpen className="h-4 w-4" /> Continue reading</span>
                       <span className="mt-1 block truncate text-xs text-ink-600">{reading.title} · Page {reading.page}</span>
                     </Link>
                   )}
                   {unfinished && (
-                    <Link to={`/practice/${unfinished.config_id}?attempt=${unfinished.attempt_id}`} className="rounded-xl border border-ink-200 p-4 transition hover:border-teal-300 hover:bg-teal-50/50">
+                    <Link to={`/practice/${unfinished.config_id}?attempt=${unfinished.attempt_id}`} className={`${cardSurface} p-4 transition hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-soft`}>
                       <span className="flex items-center gap-2 text-sm font-semibold text-teal-800"><ListChecks className="h-4 w-4" /> Resume test</span>
                       <span className="mt-1 block truncate text-xs text-ink-600">{unfinished.title}</span>
                     </Link>
                   )}
                   {latestResult && (
-                    <Link to={`/practice/${latestResult.config_id}?attempt=${latestResult.attempt_id}`} className="rounded-xl border border-ink-200 p-4 transition hover:border-teal-300 hover:bg-teal-50/50">
+                    <Link to={`/practice/${latestResult.config_id}?attempt=${latestResult.attempt_id}`} className={`${cardSurface} p-4 transition hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-soft`}>
                       <span className="flex items-center gap-2 text-sm font-semibold text-teal-800"><ListChecks className="h-4 w-4" /> Latest result</span>
                       <span className="mt-1 block truncate text-xs text-ink-600">{latestResult.title} · {latestResult.score_percent}%</span>
                     </Link>
                   )}
                   {!reading && !unfinished && !latestResult && (
-                    <Link to="/materials" className="flex items-center justify-between rounded-xl border border-dashed border-ink-300 p-4 text-sm font-semibold text-teal-800 hover:bg-teal-50">
+                    <Link to="/materials" className="flex items-center justify-between rounded-2xl border border-dashed border-ink-300 bg-white p-4 text-sm font-semibold text-teal-800 transition hover:border-teal-400 hover:bg-teal-50">
                       Browse course materials <ArrowRight className="h-4 w-4" />
                     </Link>
                   )}
                 </div>
               </section>
               <section className="grid gap-3 sm:grid-cols-2">
-                <article className="rounded-2xl border border-ink-200 bg-white p-4">
+                <article className={`${cardSurface} p-5`}>
                   <h3 className="flex items-center gap-2 font-display font-bold text-ink-950"><CreditCard className="h-4 w-4 text-teal-700" /> Current pass</h3>
                   <p className="mt-2 text-sm text-ink-600">{hasSubscription ? `${dashboard?.subscription?.plan?.name ?? 'Active subscription'}${expires ? ` · until ${formatDate(expires)}` : ''}` : 'No active semester subscription.'}</p>
                   <button type="button" onClick={() => setActiveSection('account')} className="mt-3 text-sm font-semibold text-teal-800 hover:underline">View passes and payments</button>
                 </article>
-                <article className="rounded-2xl border border-ink-200 bg-white p-4">
+                <article className={`${cardSurface} p-5`}>
                   <h3 className="flex items-center gap-2 font-display font-bold text-ink-950"><Bookmark className="h-4 w-4 text-teal-700" /> My materials</h3>
                   <p className="mt-2 text-sm text-ink-600">{offlineMaterials.length} saved offline · {recentMaterials.length} recently viewed</p>
                   <button type="button" onClick={() => setActiveSection('materials')} className="mt-3 text-sm font-semibold text-teal-800 hover:underline">Open my materials</button>
@@ -194,7 +208,7 @@ export function DashboardPage() {
           {activeSection === 'study' && (
             <div className="space-y-5">
               <StudyWorkspace key={profile.id} />
-              <details className="rounded-2xl border border-ink-200 bg-white p-4">
+              <details className={`${panelSurface} p-5`}>
                 <summary className="cursor-pointer font-semibold text-ink-800">Course notes and difficulty tracker</summary>
                 <div className="mt-4"><ChallengingCoursesTracker /></div>
               </details>
@@ -213,7 +227,7 @@ export function DashboardPage() {
                 {offlineMaterials.length ? (
                   <div className="grid gap-3 sm:grid-cols-2">
                     {offlineMaterials.map((item) => (
-                      <Link key={item.id} to={`/materials/${item.resourceId}/read?offline=1`} className="rounded-2xl border border-ink-200 bg-white p-4 transition hover:border-teal-300 hover:shadow-soft">
+                      <Link key={item.id} to={`/materials/${item.resourceId}/read?offline=1`} className={`${cardSurface} p-4 transition hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-soft`}>
                         <span className="flex items-center gap-2 text-xs font-semibold text-teal-800"><Bookmark className="h-4 w-4" /> Offline copy</span>
                         <span className="mt-2 block font-display font-bold text-ink-950">{item.title}</span>
                         <span className="mt-1 block text-xs text-ink-600">Saved {formatDate(item.savedAt)} · expires {formatDate(item.expiresAt)}</span>
@@ -238,16 +252,16 @@ export function DashboardPage() {
 
           {activeSection === 'account' && (
             <div className="space-y-4">
-              <section className="rounded-2xl border border-ink-200 bg-white p-5">
+              <section className={`${panelSurface} p-5 sm:p-6`}>
                 <h2 className="font-display text-xl font-bold text-ink-950">Account & passes</h2>
                 <p className="mt-1 text-sm text-ink-600">Manage your profile, verification, access passes, and payment history.</p>
                 <div className="mt-5 grid gap-3 sm:grid-cols-2">
-                  <article className="rounded-xl bg-ink-50 p-4">
+                  <article className="rounded-2xl border border-ink-200/70 bg-ink-50/70 p-4">
                     <h3 className="flex items-center gap-2 font-semibold text-ink-950"><ShieldCheck className="h-4 w-4 text-teal-700" /> Student verification</h3>
                     <p className="mt-2"><Badge tone={verified ? 'teal' : 'neutral'}>{verified ? 'Verified' : pendingVerification ? 'Under review' : 'Verification required'}</Badge></p>
                     {!verified && <Link to="/onboarding" className="mt-3 inline-block text-sm font-semibold text-teal-800">{pendingVerification ? 'View status' : 'Verify student account'}</Link>}
                   </article>
-                  <article className="rounded-xl bg-ink-50 p-4">
+                  <article className="rounded-2xl border border-ink-200/70 bg-ink-50/70 p-4">
                     <h3 className="flex items-center gap-2 font-semibold text-ink-950"><CreditCard className="h-4 w-4 text-teal-700" /> Passes & payments</h3>
                     <p className="mt-2 text-sm text-ink-600">{hasSubscription ? `${dashboard?.subscription?.plan?.name ?? 'Active pass'}${expires ? ` · until ${formatDate(expires)}` : ''}` : 'No active semester subscription.'}</p>
                     {latestPayment && <p className="mt-2 text-xs text-ink-500">Latest payment · {formatPrice(latestPayment.amount_minor, latestPayment.currency)} · {formatDate(latestPayment.created_at)}</p>}
@@ -267,7 +281,7 @@ export function DashboardPage() {
           )}
 
           {activeSection === 'support' && (
-            <section className="rounded-2xl border border-ink-200 bg-white p-5">
+            <section className={`${panelSurface} p-5 sm:p-6`}>
               <h2 className="mb-4 font-display text-xl font-bold text-ink-950">Student support</h2>
               <StudentTicketsSection />
             </section>

@@ -29,6 +29,7 @@ export function ProfilePage() {
   const [name, setName] = useState(profile?.fullName ?? '');
   const [nickname, setNickname] = useState(profile?.nickname ?? '');
   const [avatarPreview, setAvatarPreview] = useState<string | null>(profile?.avatarUrl ?? null);
+  const [avatarPreviewFailed, setAvatarPreviewFailed] = useState(false);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
@@ -71,7 +72,9 @@ export function ProfilePage() {
     const reader = new FileReader();
     reader.onload = () => {
       setAvatarPreview(reader.result as string);
+      setAvatarPreviewFailed(false);
     };
+    reader.onerror = () => setError('Unable to preview this image. Please choose another file.');
     reader.readAsDataURL(file);
     setError(null);
   };
@@ -167,11 +170,16 @@ export function ProfilePage() {
           {/* Avatar and Nickname Section */}
           <div className="flex flex-col sm:flex-row sm:items-center gap-5 p-4 rounded-2xl bg-ink-50/70 border border-ink-100">
             <div className="relative group shrink-0">
-              <div className="h-20 w-20 rounded-2xl overflow-hidden bg-ink-200 border-2 border-white shadow-sm flex items-center justify-center text-ink-600 font-display font-bold text-2xl">
-                {avatarPreview ? (
-                  <img src={avatarPreview} alt={name || 'Avatar'} className="h-full w-full object-cover" />
+              <div className="h-20 w-20 rounded-full overflow-hidden bg-gradient-to-br from-teal-50 to-ink-100 border-[3px] border-white shadow-md ring-1 ring-teal-100 flex items-center justify-center text-teal-800 font-display font-bold text-2xl">
+                {avatarPreview && !avatarPreviewFailed ? (
+                  <img
+                    src={avatarPreview}
+                    alt={name || 'Profile picture'}
+                    className="h-full w-full object-cover object-center"
+                    onError={() => setAvatarPreviewFailed(true)}
+                  />
                 ) : (
-                  <span>{(nickname || name || 'U').charAt(0).toUpperCase()}</span>
+                  <span>{(nickname.trim() || name.trim() || 'U').charAt(0).toUpperCase()}</span>
                 )}
               </div>
               {canEdit && (
