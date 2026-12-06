@@ -264,8 +264,8 @@ export function AdminPackagesPage() {
 
   const getSemesterLabel = (sem: AdminSemester) => {
     const sess = sessions.find((s) => s.id === sem.academic_session_id);
-    const semName = sem.number === 1 ? '1st Semester' : sem.number === 2 ? '2nd Semester' : `Semester ${sem.number}`;
-    return `${sess?.name ?? 'Session'} - ${semName}`;
+    const semName = sem.number === 1 ? 'First Semester' : sem.number === 2 ? 'Second Semester' : `Semester ${sem.number}`;
+    return `${semName} (${sess?.name ?? 'Session'})`;
   };
 
   return (

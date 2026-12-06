@@ -1075,7 +1075,7 @@ function EditResourceModal({
             <option value="">Semester not recorded</option>
             {catalogue?.semesters.filter((semester) => !sessionId || String(semester.academic_session_id) === sessionId).map((semester) => (
               <option key={semester.id} value={semester.id}>
-                {semester.number === 1 ? 'First' : 'Second'} semester · {catalogue.sessions.find((session) => session.id === semester.academic_session_id)?.name}
+                {semester.number === 1 ? 'First Semester' : 'Second Semester'} ({catalogue.sessions.find((session) => session.id === semester.academic_session_id)?.name ?? 'Session'})
               </option>
             ))}
           </Select>

@@ -30,6 +30,7 @@ from app.models.subscription import Subscription, SubscriptionPlan
 from app.models.user import User
 from app.services.errors import ConflictError, NotFoundError, PolicyError
 from app.services.resources import can_preview_resources, compute_courses_material_coverage, resource_is_available
+from app.services.academic_progression import next_academic_level
 from app.services.payments import (
     PaymentRejected,
     get_payment_history,
@@ -479,7 +480,7 @@ def sync_student_academic_level_progression(db: Session, user_id: int) -> Studen
     active_session = db.scalar(
         select(AcademicSession).where(AcademicSession.is_active.is_(True)).limit(1)
     )
-    if not active_session:
+    if not active_session or active_session.starts_on > datetime.now(timezone.utc).date():
         return profile
 
     if not profile.verified_session_id:
@@ -491,24 +492,16 @@ def sync_student_academic_level_progression(db: Session, user_id: int) -> Studen
     if profile.verified_session_id != active_session.id:
         verified_session = db.get(AcademicSession, profile.verified_session_id)
         if verified_session and active_session.starts_on > verified_session.starts_on:
-            diff_count = db.scalar(
-                select(func.count(AcademicSession.id)).where(
-                    AcademicSession.starts_on > verified_session.starts_on,
-                    AcademicSession.starts_on <= active_session.starts_on,
-                )
-            ) or 1
-
             current_level = db.get(AcademicLevel, profile.verified_level_id)
             if current_level:
                 all_levels = list(db.scalars(select(AcademicLevel).order_by(AcademicLevel.sort_order.asc())))
-                target_sort = current_level.sort_order + diff_count
-                next_level = next((lvl for lvl in all_levels if lvl.sort_order == target_sort), all_levels[-1] if all_levels else None)
-                if next_level and next_level.id != profile.verified_level_id:
+                next_level = next_academic_level(current_level.id, all_levels)
+                if next_level:
                     profile.verified_level_id = next_level.id
-                    profile.verified_session_id = active_session.id
-                    profile.updated_at = datetime.now(timezone.utc)
-                    db.commit()
-                    db.refresh(profile)
+                profile.verified_session_id = active_session.id
+                profile.updated_at = datetime.now(timezone.utc)
+                db.commit()
+                db.refresh(profile)
     return profile
 
 

@@ -52,7 +52,12 @@ def get_package_target_name(db: Session, package: AccessPackage) -> str:
         if sem:
             sess = db.get(AcademicSession, sem.academic_session_id)
             sess_name = sess.name if sess else "Session"
-            return f"{sess_name} - Semester {sem.number}"
+            semester_name = (
+                "First Semester" if sem.number == 1
+                else "Second Semester" if sem.number == 2
+                else f"Semester {sem.number}"
+            )
+            return f"{semester_name} ({sess_name})"
         return f"Semester {package.semester_id}"
     elif package.package_type == "session" and package.academic_session_id:
         sess = db.get(AcademicSession, package.academic_session_id)
@@ -72,7 +77,12 @@ def get_package_target_name(db: Session, package: AccessPackage) -> str:
         if semester is None:
             return course_name
         session = db.get(AcademicSession, semester.academic_session_id)
-        term_name = f"{session.name if session else 'Session'} - Semester {semester.number}"
+        semester_name = (
+            "First Semester" if semester.number == 1
+            else "Second Semester" if semester.number == 2
+            else f"Semester {semester.number}"
+        )
+        term_name = f"{semester_name} ({session.name if session else 'Session'})"
         return f"{course_name} - {term_name}"
     elif package.package_type in ("resource", "resource_package") and package.resource_id:
         res = db.get(Resource, package.resource_id)

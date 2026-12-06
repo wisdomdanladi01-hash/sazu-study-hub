@@ -30,6 +30,7 @@ from app.models.identity import VerificationSubmission
 from app.models.commerce import AccessPackage, Payment
 from app.models.subscription import Subscription
 from app.services.resources import compute_courses_material_coverage
+from app.services.academic_progression import next_academic_level
 from sqlalchemy import func
 from app.schemas.academic import (
     AcademicSessionCreate,
@@ -1253,6 +1254,8 @@ def admin_promote_students_to_next_level(
         target_session = db.scalar(select(AcademicSession).where(AcademicSession.is_active == True))
         if not target_session:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No active academic session found. Set an active session first.")
+    if target_session.starts_on > datetime.now(timezone.utc).date():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Students cannot be promoted before the target session starts.")
 
     profiles = list(db.scalars(
         select(StudentAcademicProfile).where(
@@ -1262,8 +1265,6 @@ def admin_promote_students_to_next_level(
 
     all_levels = list(db.scalars(select(AcademicLevel).order_by(AcademicLevel.sort_order.asc())))
     level_map = {lvl.id: lvl for lvl in all_levels}
-    max_level = all_levels[-1] if all_levels else None
-
     promoted_details = []
     for p in profiles:
         curr_lvl = level_map.get(p.verified_level_id)
@@ -1274,23 +1275,12 @@ def admin_promote_students_to_next_level(
         if verified_session and verified_session.starts_on >= target_session.starts_on:
             continue
 
-        if verified_session:
-            diff = db.scalar(
-                select(func.count(AcademicSession.id)).where(
-                    AcademicSession.starts_on > verified_session.starts_on,
-                    AcademicSession.starts_on <= target_session.starts_on,
-                )
-            ) or 1
-        else:
-            diff = 1
-
-        target_sort = curr_lvl.sort_order + diff
-        next_lvl = next((lvl for lvl in all_levels if lvl.sort_order == target_sort), max_level)
+        next_lvl = next_academic_level(curr_lvl.id, all_levels)
+        p.verified_session_id = target_session.id
+        p.updated_at = datetime.now(timezone.utc)
         if next_lvl and next_lvl.id != p.verified_level_id:
             old_name = curr_lvl.name
             p.verified_level_id = next_lvl.id
-            p.verified_session_id = target_session.id
-            p.updated_at = datetime.now(timezone.utc)
             student_user = db.get(User, p.user_id)
             promoted_details.append({
                 "student_id": p.user_id,

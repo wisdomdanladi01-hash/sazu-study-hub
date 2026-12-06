@@ -145,7 +145,7 @@ export function CourseCataloguePage() {
             <option value="">All semesters</option>
             {(catalogue?.semesters ?? []).map((semester) => (
               <option key={semester.id} value={semester.id}>
-                {semester.number === 1 ? 'First' : 'Second'} · {catalogue?.sessions.find((session) => session.id === semester.academic_session_id)?.name ?? ''}
+                {semester.number === 1 ? 'First Semester' : 'Second Semester'} ({catalogue?.sessions.find((session) => session.id === semester.academic_session_id)?.name ?? 'Session'})
               </option>
             ))}
           </Select>

@@ -21,6 +21,7 @@ from app.models.resource import Resource, ResourceFile
 from app.models.user import Role, User
 from app.services.paystack import VerifiedTransaction
 from app.services.resources import find_paid_entitlement
+from app.services.academic_progression import next_academic_level
 
 
 def _seed_roles(db):
@@ -146,6 +147,122 @@ def _setup_base_data(db):
 def _auth_header(user: User) -> dict:
     token = create_access_token(user.id)
     return {"Authorization": f"Bearer {token}"}
+
+
+def test_academic_progression_advances_one_level_after_multiple_sessions(client, db_session):
+    data = _setup_base_data(db_session)
+    levels = [
+        AcademicLevel(code="100", name="100 Level", sort_order=100),
+        AcademicLevel(code="300", name="300 Level", sort_order=300),
+        AcademicLevel(code="400", name="400 Level", sort_order=400),
+        AcademicLevel(code="500", name="500 Level", sort_order=500),
+        AcademicLevel(code="600", name="600 Level", sort_order=600),
+        AcademicLevel(code="700", name="700 Level", sort_order=700),
+        AcademicLevel(code="PG", name="Postgraduate", sort_order=800),
+    ]
+    old_session = AcademicSession(
+        name="2023/2024",
+        starts_on=date(2023, 8, 1),
+        ends_on=date(2024, 7, 31),
+    )
+    previous_session = AcademicSession(
+        name="2024/2025",
+        starts_on=date(2024, 8, 1),
+        ends_on=date(2025, 7, 31),
+    )
+    last_session = AcademicSession(
+        name="2025/2026",
+        starts_on=date(2025, 8, 1),
+        ends_on=date(2026, 7, 31),
+    )
+    db_session.add_all([*levels, old_session, previous_session, last_session])
+    db_session.flush()
+    student_profile = db_session.scalar(
+        select(StudentAcademicProfile).where(
+            StudentAcademicProfile.user_id == data["student"].id
+        )
+    )
+    current_session = data["session"]
+    student_profile.verified_level_id = next(
+        level.id for level in levels if level.code == "300"
+    )
+    student_profile.verified_session_id = old_session.id
+    db_session.commit()
+
+    promoted = client.post(
+        f"/api/v1/admin/academic/sessions/promote-students?target_session_id={current_session.id}",
+        headers=_auth_header(data["super_admin"]),
+    )
+
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["promoted_count"] == 1
+    db_session.refresh(student_profile)
+    assert student_profile.verified_level_id == next(
+        level.id for level in levels if level.code == "400"
+    )
+    assert student_profile.verified_session_id == current_session.id
+
+    sync_student = User(
+        email="progression@example.com",
+        full_name="Progression Student",
+        password_hash="hash",
+    )
+    db_session.add(sync_student)
+    db_session.flush()
+    sync_profile = StudentAcademicProfile(
+        user_id=sync_student.id,
+        jamb_registration_number="JAMB-PROGRESSION",
+        verified_level_id=next(level.id for level in levels if level.code == "300"),
+        verified_session_id=old_session.id,
+    )
+    db_session.add(sync_profile)
+    db_session.commit()
+
+    from app.api.routes.student_portal import sync_student_academic_level_progression
+
+    synced = sync_student_academic_level_progression(db_session, sync_student.id)
+    assert synced is not None
+    assert synced.verified_level_id == next(
+        level.id for level in levels if level.code == "400"
+    )
+    assert synced.verified_session_id == current_session.id
+
+
+def test_academic_progression_waits_until_new_session_starts(client, db_session):
+    data = _setup_base_data(db_session)
+    level_300 = AcademicLevel(code="300", name="300 Level", sort_order=300)
+    level_400 = AcademicLevel(code="400", name="400 Level", sort_order=400)
+    previous_session = AcademicSession(
+        name="2025/2026",
+        starts_on=date.today() - timedelta(days=400),
+        ends_on=date.today() - timedelta(days=30),
+    )
+    db_session.add_all([level_300, level_400, previous_session])
+    db_session.flush()
+    current_session = data["session"]
+    current_session.starts_on = date.today() + timedelta(days=1)
+    profile = db_session.scalar(
+        select(StudentAcademicProfile).where(
+            StudentAcademicProfile.user_id == data["student"].id
+        )
+    )
+    profile.verified_level_id = level_300.id
+    profile.verified_session_id = previous_session.id
+    db_session.commit()
+
+    premature_promotion = client.post(
+        f"/api/v1/admin/academic/sessions/promote-students?target_session_id={current_session.id}",
+        headers=_auth_header(data["super_admin"]),
+    )
+    assert premature_promotion.status_code == 400
+
+    from app.api.routes.student_portal import sync_student_academic_level_progression
+
+    synced = sync_student_academic_level_progression(db_session, data["student"].id)
+
+    assert synced is not None
+    assert synced.verified_level_id == level_300.id
+    assert synced.verified_session_id == previous_session.id
 
 
 # =====================================================================
@@ -295,6 +412,9 @@ def test_four_plan_types_and_entitlements(client, db_session, monkeypatch):
     assert len(pkgs) >= 4
     pkg_types = {p["package_type"] for p in pkgs}
     assert {"semester", "session", "course", "resource"}.issubset(pkg_types)
+    assert next(p for p in pkgs if p["id"] == course_pkg_id)["target_name"] == (
+        "CMP201 - Object Oriented Programming - First Semester (2026/2027)"
+    )
 
     # Mock Paystack transaction initialization and verification
     monkeypatch.setattr(
